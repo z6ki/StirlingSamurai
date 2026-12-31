@@ -19,7 +19,7 @@ public class Game extends GameCore
 {
 	//Game State
 	enum GameState { START, PLAYING, PAUSED, GAMEOVER, VICTORY }
-	GameState gameState = GameState.START;
+	volatile GameState gameState = GameState.START;
     //Screens
     Image startScreen;
     Image gameOverScreen;
@@ -43,19 +43,27 @@ public class Game extends GameCore
     // Game state flags
     boolean moveRight = false;
     boolean moveLeft = false;
-    boolean debug = true;	
+    boolean debug = false;	
     
     //Game player and enemy helth 
     int playerHealth = 7;
     int wolfHealth = 3;
     boolean wolfAlive = true;
     boolean isAttacking = false;
+    boolean isBlocking = false;
+    // when each timed action ends, compared with 'total' (time played)
+    long attackEnds = 0;
+    long blockEnds = 0;
+    long gameOverAt = 0;
     long lastWolfAttackTime = 0;
     long lastPlayerAttackTime = 0;
     
     // this will check the health and if alive for all the wolfs 
     HashMap<Sprite, Integer> wolfHealthMap = new HashMap<>();
     HashMap<Sprite, Boolean> wolfAliveMap = new HashMap<>();
+    // when a wolf stops biting, and when a dead wolf disappears
+    HashMap<Sprite, Long> wolfWalkAt = new HashMap<>();
+    HashMap<Sprite, Long> wolfRemoveAt = new HashMap<>();
 
 
     // player resources
@@ -106,7 +114,7 @@ public class Game extends GameCore
 
     TileMap tmap = new TileMap();	// Our tile map, note that we load it in init()
     
-    long total;
+    long total;	// time played in this level, in milliseconds
 
 
     /**
@@ -168,7 +176,7 @@ public class Game extends GameCore
         // Load Level 2
         bgFar2 = Toolkit.getDefaultToolkit().getImage("Background/far2.png");
         bgMiddle2 = Toolkit.getDefaultToolkit().getImage("Background/middle2.png");
-        bgNear2 = Toolkit.getDefaultToolkit().getImage("Background/near2.png");
+        bgNear2 = Toolkit.getDefaultToolkit().getImage("Background/near3.png");
         
         // Load Player
         idle = new Animation();
@@ -193,6 +201,7 @@ public class Game extends GameCore
 
         dead = new Animation();
         dead.loadAnimationFromSheet("images/Dead.png", 6, 1, 400);
+        dead.setLoop(false);
 
         block = new Animation();
         block.loadAnimationFromSheet("images/Protection.png", 2, 1, 100);
@@ -348,23 +357,29 @@ public class Game extends GameCore
         
         System.out.println(tmap);
         
-        //Start Background Music
-        bgMusic = new Sound("sounds/arabNight.mid");
-        bgMusic.start();
-        
         initialiseGame();
     }
 
 //initialiseGame
     //this is how the game will Reset after game over 
-    public void initialiseGame() {
+    public synchronized void initialiseGame() {
         total = 0;
+        isAttacking = false;
+        isBlocking = false;
+        isJumping = false;
+        lastWolfAttackTime = -1000;
+        lastPlayerAttackTime = -500;
+        startMusic();
         playerHealth = 7;
         wolfHealth = 3;
         wolfAlive = true;        
 
         // Clear previous data
         wolves.clear(); 
+        wolfHealthMap.clear();
+        wolfAliveMap.clear();
+        wolfWalkAt.clear();
+        wolfRemoveAt.clear();
         coins.clear();
         hearts.clear();
         
@@ -477,8 +492,8 @@ public class Game extends GameCore
         }
         
 
-        if (gameState == GameState.GAMEOVER) {
-            coinScore = 0; // Only reset on game over
+        if (currentLevel == 1) {
+            coinScore = 0; // A new game always starts at level 1
         }
         
         //Reload coins
@@ -494,6 +509,49 @@ public class Game extends GameCore
         }
     }
 
+    // Start the background music, unless it is already playing
+    private void startMusic() {
+        if (bgMusic == null) {
+            bgMusic = new Sound("sounds/arabNight.mid", true);
+            bgMusic.start();
+        }
+    }
+
+    private void stopMusic() {
+        if (bgMusic != null) {
+            bgMusic.stopSound();
+            bgMusic = null;
+        }
+    }
+
+    // Change the player animation but keep the feet where they are (the frames have different heights)
+    private void setPlayerAnimation(Animation a) {
+        if (player.getAnimation() == a) return;
+        float feet = player.getY() + player.getHeight();
+        player.setAnimation(a);
+        player.setY(feet - player.getHeight());
+    }
+
+    // The player dies, the game over screen follows after 'delay' milliseconds
+    private void killPlayer(long delay) {
+        playerAlive = false;
+        isAttacking = false;
+        isBlocking = false;
+        dead.start();
+        setPlayerAnimation(dead);
+        player.setVelocityX(0);
+        rock.setVelocityX(0);
+        new Sound("sounds/death.wav").start();
+        stopMusic();
+        gameOverAt = total + delay;
+    }
+
+    // Keep a background position between -screenWidth and 0, so it repeats in both directions
+    private float wrapBackground(float x) {
+        if (x <= -screenWidth) return x + screenWidth;
+        if (x > 0) return x - screenWidth;
+        return x;
+    }
 
     /**
      * Draw the current state of the game. Note the sample use of
@@ -760,26 +818,34 @@ public class Game extends GameCore
 	
 
 //UPDATE    
-    public void update(long elapsed)
+    public synchronized void update(long elapsed)
     {
         if (gameState == GameState.PAUSED || gameState == GameState.START || gameState == GameState.GAMEOVER || gameState == GameState.VICTORY) {
             return;
         }
+        total += elapsed;
+        if (!playerAlive && total >= gameOverAt) {
+            gameState = GameState.GAMEOVER;
+            return;
+        }
+        if (total >= attackEnds) isAttacking = false;
+        if (total >= blockEnds) isBlocking = false;
+
     	if (currentLevel == 1) {
     	    bgFarX -= player.getVelocityX() * 3.5;
     	    bgNearX -= player.getVelocityX() * 6.0;
 
-    	    if (bgFarX <= -getWidth()) bgFarX = 0;
-    	    if (bgNearX <= -getWidth()) bgNearX = 0;
+    	    bgFarX = wrapBackground(bgFarX);
+    	    bgNearX = wrapBackground(bgNearX);
     	}
     	else if (currentLevel == 2) {
     	    bgFar2X -= player.getVelocityX() * 2.5;
     	    bgMiddle2X -= player.getVelocityX() * 4.5;
     	    bgNear2X -= player.getVelocityX() * 7.0;
 
-    	    if (bgFar2X <= -getWidth()) bgFar2X = 0;
-    	    if (bgMiddle2X <= -getWidth()) bgMiddle2X = 0;
-    	    if (bgNear2X <= -getWidth()) bgNear2X = 0;
+    	    bgFar2X = wrapBackground(bgFar2X);
+    	    bgMiddle2X = wrapBackground(bgMiddle2X);
+    	    bgNear2X = wrapBackground(bgNear2X);
     	}
 
 
@@ -787,41 +853,22 @@ public class Game extends GameCore
     	float newVelocityY = player.getVelocityY() + (gravity * elapsed);
     	player.setVelocityY(Math.min(newVelocityY, maxFallSpeed));
 
-    	if (playerAlive && !isAttacking) {
     	if (playerAlive) {
-	    	if (isOnGround(player)) {    	     
-	    	    isJumping = false; 
-	    	}
-	    	else {
-	    		player.setAnimation(idle);
-	    	}
-	
-	    	
-	       	player.setAnimationSpeed(1.0f);
-	       	
-	       	if (moveRight) 
-	       	{
-	       		player.setVelocityX(moveSpeed);
-	       	    if (isOnGround(player)) player.setAnimation(run);
-	       	}
-	       	else if (moveLeft) 
-	       	{
-	       		player.setVelocityX(-moveSpeed);
-	       	    if (isOnGround(player)) player.setAnimation(walk);
-	       	}
-	       	else
-	       	{
-	       		player.setVelocityX(0);
-	       	}
-    	}
-    	else {
-    	    // Player is dead: explicitly force death animation
-    	    if (player.getAnimation() != dead) {
-    	    	dead.start();
-    	        player.setAnimation(dead);
+    	    boolean onGround = isOnGround(player) && player.getVelocityY() >= 0;
+    	    if (onGround) isJumping = false;
+
+    	    if (isBlocking && onGround) player.setVelocityX(0); // stand still behind the block
+    	    else if (moveRight) player.setVelocityX(moveSpeed);
+    	    else if (moveLeft) player.setVelocityX(-moveSpeed);
+    	    else player.setVelocityX(0);
+
+    	    // attack and block play to the end before another animation starts
+    	    if (!isAttacking && !isBlocking) {
+    	        if (!onGround) setPlayerAnimation(jump);
+    	        else if (moveRight) setPlayerAnimation(run);
+    	        else if (moveLeft) setPlayerAnimation(walk);
+    	        else setPlayerAnimation(idle);
     	    }
-    	    player.setVelocity(0, 0);
-    	}
     	}
        		
     	// Check for heart collection
@@ -873,47 +920,27 @@ public class Game extends GameCore
 
        	//if the rock goes off screen reset it
        	if (rock.getX() < -rock.getWidth()) {
-       	    rock.setX(screenWidth);
+       	    rock.setX(player.getX() + screenWidth); // always comes back from off screen
        	}
 
        	// rock collision with the player
-       	if (boundingBoxCollision(player, rock)) {
-       	    playerAlive = false;
-       	    new Sound("sounds/death.wav").start();        	    
-       	    player.setAnimation(dead);
-       	    player.setVelocity(0, 0);
-       	    player.getAnimation().start();
-       	    rock.setVelocityX(0);
-       	    gameState = GameState.GAMEOVER;
-       	    // Stop the background music
-            if (gameState == GameState.GAMEOVER && bgMusic != null) {
-                bgMusic.stop();
-            }
-       	    player.setX(player.getX() - 50);
+       	if (playerAlive && boundingBoxCollision(player, rock)) {
+       	    killPlayer(0);
        	}
        	// Player stepped on fire 
-       	if (tmap.isPlayerOnFireTile(player)) {
-       		playerAlive = false;
-       	    player.setAnimation(dead); // Play the death animation
-       	    player.setVelocity(0, 0);
-       	    rock.setVelocityX(0);
-       	    new Sound("sounds/death.wav").start();
-       	    gameState = GameState.GAMEOVER;  
-       	    // 	Stop the background music
-            if (gameState == GameState.GAMEOVER && bgMusic != null) {
-                bgMusic.stop();
-            }
+       	if (playerAlive && tmap.isPlayerOnFireTile(player)) {
+       	    killPlayer(0);
        	}
 
        	// Check if player reached the end of the level
-       	if (player.getX() > tmap.getPixelWidth() - 50) { 
+       	if (playerAlive && player.getX() > tmap.getPixelWidth() - 50) { 
        	    if (currentLevel == 1) {
        	        currentLevel = 2;
        	        initialiseGame(); // Load level 2
        	    } else if (currentLevel == 2) {
        	        gameState = GameState.VICTORY; //Won Game 
        	        player.setVelocity(0, 0);
-       	        player.setAnimation(idle);
+       	        setPlayerAnimation(idle);
        	    }
        	}
 
@@ -948,6 +975,13 @@ public class Game extends GameCore
      */
     public void handleScreenEdge(Sprite s, TileMap tmap, long elapsed)
     {
+    	// Stop at the left edge of the map
+    	if (s.getX() < 0)
+    	{
+    		s.setX(0);
+    		s.setVelocityX(0);
+    	}
+
     	// This method just checks if the sprite has gone off the bottom screen.
     	// Ideally you should use tile collision instead of this approach
     	
@@ -970,9 +1004,10 @@ public class Game extends GameCore
      * 
      *  @param e The event that has been generated
      */
-    public void keyPressed(KeyEvent e) 
+    public synchronized void keyPressed(KeyEvent e) 
     { 
     	int key = e.getKeyCode();
+    	boolean canAct = gameState == GameState.PLAYING && playerAlive;
     	
 		switch (key)
 		{
@@ -982,42 +1017,37 @@ public class Game extends GameCore
             break;
             
 			case KeyEvent.VK_UP:
-			    if (isOnGround(player) && !isJumping)//this will check velocity
+			    if (canAct && !isBlocking && isOnGround(player) && !isJumping)//this will check velocity
 			    { 
 			        player.setVelocityY(jumpPower);
 			        
 			        jump.start(); //resets the animation to frame 0
-			        player.setAnimation(jump); // Only trigger once
+			        setPlayerAnimation(jump); // Only trigger once
 			        isJumping = true;
 			        new Sound("sounds/jumping.wav").start(); // jump sound
 			    }
 			    break;
 			    
+			// update() moves the player and picks the animation
 			case KeyEvent.VK_RIGHT:
 			    moveRight = true;
-			    player.setVelocityX(moveSpeed);
-			    if (isOnGround(player)) player.setAnimation(run); // Run animation only if on ground
 			    break;
 
 			case KeyEvent.VK_LEFT:
 			    moveLeft = true;
-			    player.setVelocityX(-moveSpeed);
-			    if (isOnGround(player)) 
-			    {
-			        player.setAnimation(walk);			        
-			    }
 			    break;
 
 
 			//Attack 
 			case KeyEvent.VK_A:
-			    if (!isAttacking && playerAlive) {
+			    if (canAct && !isAttacking && !isBlocking) {
 			        isAttacking = true;
 			        attack.start();
-			        player.setAnimation(attack);
+			        attackEnds = total + 360; // duration of the attack animation (4 frames * 90 ms)
+			        setPlayerAnimation(attack);
 			        new Sound("sounds/sword.wav").start();
 
-			        long now = System.currentTimeMillis();
+			        long now = total;
 			        if (now - lastPlayerAttackTime > 500) {
 			            for (Sprite wolf : wolves) {
 			                if (wolfAliveMap.get(wolf) && boundingBoxCollision(player, wolf)) {
@@ -1051,45 +1081,32 @@ public class Game extends GameCore
 
 			                        wolf.setY((tileY * tmap.getTileHeight()) - wolf.getHeight());
 			                    
-			                        new Thread(() -> {
-			                            try {
-			                                Thread.sleep(3000);
-			                                wolf.hide();
-			                                wolves.remove(wolf);
-			                            } catch (InterruptedException ex) {
-			                                ex.printStackTrace();
-			                            }
-			                        }).start();
+			                        wolfRemoveAt.put(wolf, total + 3000);
 			                    }
 			                    break;
 			                }
 			            }
 			            lastPlayerAttackTime = now;
 			        }
-
-			        // Reset the attacking state after animation completes (approx 360 ms)
-			        new Thread(() -> {
-			            try {
-			                Thread.sleep(360); // duration of your attack animation (4 frames * 90 ms)
-			            } catch (InterruptedException ex) {}
-			            isAttacking = false;
-			            player.setAnimation(idle);
-			        }).start();
 			    }
 			    break;
 
 			case KeyEvent.VK_D:
-			    player.setAnimation(block);
-			    new Thread(() -> { // Reset to idle after blocking
-			        try { Thread.sleep(700); } catch (InterruptedException ex) {}
-			        player.setAnimation(idle);
-			    }).start();
+			    // wolf bites do nothing while blocking, holding the key keeps the block up
+			    if (canAct && !isAttacking) {
+			        if (!isBlocking) block.start();
+			        isBlocking = true;
+			        blockEnds = total + 700;
+			        setPlayerAnimation(block);
+			    }
 			    break;
 			    			    
-			//paus only on playing state 
+			//pause and resume 
 			case KeyEvent.VK_P:
 			    if (gameState == GameState.PLAYING) {
 			        gameState = GameState.PAUSED;
+			    } else if (gameState == GameState.PAUSED) {
+			        gameState = GameState.PLAYING;
 			    }
 			    break;
 			    
@@ -1148,24 +1165,28 @@ public class Game extends GameCore
         int ytileBottom = (int)((sy + s.getHeight()) / tileHeight);     // Tile below the player
         int ytileMiddle = (int)((sy + s.getHeight()/2) / tileHeight);   // Tile in the middle
 
-        // ground collision
-        Tile bottomTile = tmap.getTile(xtileLeft, ytileBottom);
-        if (bottomTile != null && bottomTile.getCharacter() != '.') 
+        // ground collision, on either foot. Not while moving up, or a jump would be stopped at once
+        for (int xtile : new int[] { xtileLeft, (int)((sx + s.getWidth() - 1) / tileWidth) })
         {
-            // Place player on top of the tile
-            float tileTopY = ytileBottom * tileHeight;
-            s.setY(tileTopY - s.getHeight());
+            Tile bottomTile = tmap.getTile(xtile, ytileBottom);
+            if (s.getVelocityY() >= 0 && isSolidTile(bottomTile)) 
+            {
+                // Place player on top of the tile
+                float tileTopY = ytileBottom * tileHeight;
+                s.setY(tileTopY - s.getHeight());
 
-            // Ssetting velocity for player 
-            s.setVelocityY(0);
+                // Ssetting velocity for player 
+                s.setVelocityY(0);
 
-            // Keep a record of the tile we hit
-            collidedTiles.add(bottomTile);
+                // Keep a record of the tile we hit
+                collidedTiles.add(bottomTile);
+                break;
+            }
         }
 
         // left side
         Tile leftTile = tmap.getTile(xtileLeft, ytileMiddle);
-        if (leftTile != null && leftTile.getCharacter() != '.') 
+        if (isSolidTile(leftTile)) 
         {
             // Push player to the right so they don't go into the wall
             float tileRightX = (xtileLeft + 1) * tileWidth;
@@ -1179,7 +1200,7 @@ public class Game extends GameCore
 
         // right side
         Tile rightTile = tmap.getTile(xtileRight, ytileMiddle);
-        if (rightTile != null && rightTile.getCharacter() != '.') 
+        if (isSolidTile(rightTile)) 
         {
             // Push player to the left so they don't go into the wall
             float tileLeftX = xtileRight * tileWidth;
@@ -1195,7 +1216,14 @@ public class Game extends GameCore
 
 
 
-	public void keyReleased(KeyEvent e) { 
+	// Only the ground and platform tiles are solid, not coins, hearts or fire
+	private boolean isSolidTile(Tile t) {
+	    if (t == null) return false;
+	    char c = t.getCharacter();
+	    return c == 'x' || c == 'y' || c == 'z';
+	}
+
+	public synchronized void keyReleased(KeyEvent e) { 
 
 		int key = e.getKeyCode();
 
@@ -1209,13 +1237,9 @@ public class Game extends GameCore
 			    break;
 			case KeyEvent.VK_RIGHT:
 			    moveRight = false;
-			    player.setVelocityX(0);
-			    player.setAnimation(idle);
 			    break;
 			case KeyEvent.VK_LEFT:
 			    moveLeft = false;
-			    player.setVelocityX(0);
-			    player.setAnimation(idle);
 			    break;
 
 
@@ -1232,14 +1256,7 @@ public class Game extends GameCore
 	    Tile leftTile = tmap.getTile(tileXLeft, tileYBelow);
 	    Tile rightTile = tmap.getTile(tileXRight, tileYBelow);
 
-	    char leftChar = (leftTile != null) ? leftTile.getCharacter() : '.';
-	    char rightChar = (rightTile != null) ? rightTile.getCharacter() : '.';
-
-	    boolean isSolid = (leftChar == 'x' || leftChar == 'y' || leftChar == 'z') ||
-	                      (rightChar == 'x' || rightChar == 'y' || rightChar == 'z');
-	    
-
-	    return isSolid;
+	    return isSolidTile(leftTile) || isSolidTile(rightTile);
 	}
 
 	
@@ -1250,9 +1267,18 @@ public class Game extends GameCore
 	public void updateWolves(long elapsed) {
 	    int detectionRange = 300; // Wolves detect player within 300 pixels
 
+	    // remove the wolves that have been dead for a while
+	    wolves.removeIf(wolf -> wolfRemoveAt.containsKey(wolf) && total >= wolfRemoveAt.get(wolf));
+
 	    for (Sprite wolf : wolves) {
 	        boolean isWolfAlive = wolfAliveMap.get(wolf);
 	        if (!isWolfAlive) continue; // Skip if wolf dead
+
+	        // back to walking after a bite
+	        if (wolfWalkAt.containsKey(wolf) && total >= wolfWalkAt.get(wolf)) {
+	            wolfWalkAt.remove(wolf);
+	            wolf.setAnimation(currentLevel == 1 ? WWWalk : RWWalk);
+	        }
 
 	        // if the player is within detection range
 	        float distanceToPlayer = Math.abs(player.getX() - wolf.getX());
@@ -1304,10 +1330,14 @@ public class Game extends GameCore
 
 	        // Collision with player
 	        if (playerAlive && boundingBoxCollision(player, wolf)) {
-	            long now = System.currentTimeMillis();
+	            long now = total;
 	            if (now - lastWolfAttackTime > 1000) {
-	                playerHealth--;
-	                new Sound("sounds/hurt.wav").start();
+	                if (isBlocking) {
+	                    new Sound("sounds/sword.wav").start(); // the block stops the bite
+	                } else {
+	                    playerHealth--;
+	                    new Sound("sounds/hurt.wav").start();
+	                }
 	                lastWolfAttackTime = now;
 
 	                if (currentLevel == 1) {
@@ -1330,41 +1360,12 @@ public class Game extends GameCore
 	                wolf.setVelocityX(0); // Stop during attack
 
 	                if (playerHealth <= 0) {
-	                    playerAlive = false;	                  
-	                    player.setAnimation(dead);	                    
-	                    //player.setVelocityX(0);
-	                    wolf.setVelocityX(0);
-	                    rock.setVelocityX(0);
+	                    killPlayer(3000); // death animation for 3 seconds
 	                    player.setX(player.getX() - 50);
-	                    
-	                    new Thread(() -> {
-	               	        try {
-	               	            Thread.sleep(3000); // death animation for 3 seconds	               	            
-	               	            gameState = GameState.GAMEOVER;
-	               	            // Stop the background music
-	               	         if (gameState == GameState.GAMEOVER && bgMusic != null) {
-	               	             bgMusic.stop();
-	               	         }
-	               	        } catch (InterruptedException ex) {
-	               	            ex.printStackTrace();
-	               	        }
-	               	        player.setAnimation(dead);
-            	            new Sound("sounds/death.wav").start();
-	               	    }).start();
 	                }
 
 	                // Reset walking after attacking
-	                new Thread(() -> {
-	                    try {
-	                        Thread.sleep(600);	                        
-	                        if (wolfAliveMap.get(wolf)) {
-	                            wolf.setAnimation(currentLevel == 1 ? WWWalk : RWWalk);
-	                            wolf.setVelocityX(-0.02f); 
-	                        }	                        
-	                    } catch (InterruptedException ex) {
-	                        ex.printStackTrace();
-	                    }
-	                }).start();
+	                wolfWalkAt.put(wolf, total + 600);
 	            }
 	        } else {	        	
 	            // Set walk if not attacking

@@ -154,8 +154,6 @@ StirlingSamurai/
 ## 🧪 Known Issues
 
 - Animation overlap may happen during rapid enemy collisions.
-- Rock behaviour may occasionally reset awkwardly.
-- Repeated inputs can cause short animation flicker.
 
 ---
 

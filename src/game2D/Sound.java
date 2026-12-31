@@ -6,11 +6,26 @@ import javax.sound.sampled.*;
 public class Sound extends Thread {
 
 	String filename;	// The name of the file to play
-	boolean finished;	// A flag showing that the thread has finished
+	volatile boolean finished;	// A flag showing that the thread has finished
+	boolean loop;		// Play the sound again and again until stopSound is called
 	
 	public Sound(String fname) {
+		this(fname, false);
+	}
+
+	public Sound(String fname, boolean loop) {
 		filename = fname;
+		this.loop = loop;
 		finished = false;
+	}
+
+	/**
+	 * Ends the sound. Use this and not Thread.stop(), which
+	 * throws an exception from Java 20 on.
+	 */
+	public void stopSound() {
+		finished = true;
+		interrupt();
 	}
 
 	/**
@@ -28,10 +43,13 @@ public class Sound extends Thread {
 			DataLine.Info info = new DataLine.Info(Clip.class, format);
 			Clip clip = (Clip)AudioSystem.getLine(info);
 			clip.open(stream);
-			clip.start();
-			Thread.sleep(100);
-			while (clip.isRunning()) { Thread.sleep(100); }
-			clip.close();
+			try {
+				if (loop) clip.loop(Clip.LOOP_CONTINUOUSLY);
+				else clip.start();
+				Thread.sleep(100);
+				while (!finished && clip.isRunning()) { Thread.sleep(100); }
+			}
+			finally { clip.close(); }
 		}
 		catch (Exception e) {	}
 		finished = true;

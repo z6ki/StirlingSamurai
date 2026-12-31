@@ -130,6 +130,15 @@ public abstract class GameCore extends JFrame implements KeyListener {
             // Call the overridden update method
             update(elapsedTime);
 
+            // The window size changes when fullscreen is switched on or off
+            if (getWidth() > 0 && getHeight() > 0 &&
+                (buffer.getWidth() != getWidth() || buffer.getHeight() != getHeight()))
+            {
+                buffer = new BufferedImage(getWidth(), getHeight(), BufferedImage.TYPE_INT_RGB);
+                bg = (Graphics2D)buffer.createGraphics();
+                bg.setClip(0, 0, getWidth(), getHeight());
+            }
+
 	        // Get the current graphics device 	            
             g = (Graphics2D)getGraphics();
             
