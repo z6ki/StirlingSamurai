@@ -14,7 +14,7 @@ use audio::Audio;
 use controls::{Controls, Device};
 use effects::Effects;
 use macroquad::prelude::*;
-use menus::{PauseChoice, TitleChoice};
+use menus::{PauseChoice, SettingsChoice, TitleChoice};
 use save::Save;
 use stirling_samurai::level::LEVELS;
 use stirling_samurai::synth::{Cue, Track};
@@ -42,14 +42,18 @@ enum Screen {
     Title,
     Difficulty,
     Levels,
+    Scrolls,
     Settings,
+    Keys,
     Help,
-    /// The level's name, while its music is made.
+    Opening,
+    /// The level's name and a little of the story.
     Card,
     Playing,
     Paused,
     Defeat,
     Result,
+    Ending,
     Victory,
 }
 
@@ -65,6 +69,13 @@ pub struct Game {
     /// Browsers allow sound only after the first key or tap, so the title waits for one.
     woken: bool,
     new_best: bool,
+    /// Place in the key settings that waits for a key, and whether the last key was refused.
+    binding: Option<usize>,
+    refused: bool,
+    /// Shows the level card without its story, for a restart.
+    brief: bool,
+    /// The scroll being read and how long it still shows.
+    reading: Option<(usize, f32)>,
     /// Seconds since the current screen began.
     since: f32,
     /// Counts up once the level is finished, while the picture fades out.
@@ -101,6 +112,10 @@ impl Game {
             cursor: 0,
             woken: false,
             new_best: false,
+            binding: None,
+            refused: false,
+            brief: false,
+            reading: None,
             since: 0.0,
             leaving: None,
             boss_trail: 0.0,
@@ -121,7 +136,12 @@ impl Game {
         self.cursor = 0;
     }
 
-    fn start_level(&mut self, number: usize) {
+    fn start_level(&mut self, number: usize, audio: &mut Audio) {
+        self.brief = self.screen == Screen::Paused;
+        // The boss tune is made while the player is on the way there.
+        let tracks = [Track::for_level(number), Track::Boss];
+        audio.prepare(&tracks[..if number.is_multiple_of(3) { 2 } else { 1 }]);
+        audio.music(Some(tracks[0]));
         self.world = World::new(number, self.save.difficulty);
         self.reset_view();
         self.show(Screen::Card);
@@ -135,6 +155,7 @@ impl Game {
         self.effects = Effects::default();
         self.leaving = None;
         self.boss_banner = 0.0;
+        self.reading = None;
         self.spare = 0.0;
         self.footing = self.world.player.body.y;
         self.eye = self.target();
@@ -205,10 +226,14 @@ impl Game {
             input = input.held();
         }
         self.show_events(audio);
+        if let Some(place) = self.world.reading.take() {
+            self.reading = Some((place, hud::READING));
+        }
+        self.reading = self.reading.map(|(place, left)| (place, left - dt)).filter(|r| r.1 > 0.0);
 
-        let (pose, frame) = cast::player_pose(&self.world, self.world.time, &self.world.player);
+        let pose = cast::player_pose(self.world.time, &self.world.player);
         if pace > 0.0 {
-            self.effects.follow(&self.world.player, pose, frame, dt * pace);
+            self.effects.follow(&self.world.player, pose, dt * pace);
             self.effects.smoulder(&self.world, dt * pace);
         }
         let body = &self.world.player.body;
@@ -274,7 +299,7 @@ impl Game {
 
 /// One frame of whichever screen is showing.
 fn frame(game: &mut Game, assets: &Assets, controls: &Controls, audio: &mut Audio, dt: f32) {
-    let before = (game.screen, game.cursor, game.save.music, game.save.effects);
+    let before = (game.screen, game.cursor, game.save.music, game.save.effects, game.binding);
     let in_level = matches!(game.screen, Screen::Playing | Screen::Paused | Screen::Defeat | Screen::Result);
     if game.screen == Screen::Playing {
         if (controls.pause || unsafe { page_hidden() } != 0) && game.leaving.is_none() {
@@ -295,7 +320,7 @@ fn frame(game: &mut Game, assets: &Assets, controls: &Controls, audio: &mut Audi
 
     match game.screen {
         Screen::Title => match menus::title(&view, game, controls) {
-            Some(TitleChoice::Continue) => game.start_level(game.save.next_level()),
+            Some(TitleChoice::Continue) => game.start_level(game.save.next_level(), audio),
             Some(TitleChoice::New) => {
                 game.show(Screen::Difficulty);
                 game.cursor = game.save.difficulty as usize;
@@ -304,6 +329,7 @@ fn frame(game: &mut Game, assets: &Assets, controls: &Controls, audio: &mut Audi
                 game.show(Screen::Levels);
                 game.cursor = game.save.next_level() - 1;
             }
+            Some(TitleChoice::Scrolls) => game.show(Screen::Scrolls),
             Some(TitleChoice::Settings) => {
                 game.back = Screen::Title;
                 game.show(Screen::Settings);
@@ -322,19 +348,32 @@ fn frame(game: &mut Game, assets: &Assets, controls: &Controls, audio: &mut Audi
             Some(difficulty) => {
                 game.save.difficulty = difficulty;
                 game.save.store();
-                game.start_level(1);
+                game.show(Screen::Opening);
             }
             None if menus::back(&view, controls.nav) => game.show(Screen::Title),
             None => {}
         },
         Screen::Levels => match menus::levels(&view, game, controls) {
-            Some(number) => game.start_level(number),
+            Some(number) => game.start_level(number, audio),
             None if menus::back(&view, controls.nav) => game.show(Screen::Title),
             None => {}
         },
-        Screen::Settings => {
-            if menus::settings(&view, game, controls) {
-                game.show(game.back);
+        Screen::Scrolls => {
+            if menus::diary(&view, game, controls) {
+                game.show(Screen::Title);
+            }
+        }
+        Screen::Settings => match menus::settings(&view, game, controls) {
+            Some(SettingsChoice::Leave) => game.show(game.back),
+            Some(SettingsChoice::Keys) => {
+                game.refused = false;
+                game.show(Screen::Keys);
+            }
+            None => {}
+        },
+        Screen::Keys => {
+            if menus::keys(&view, game, controls) {
+                game.show(Screen::Settings);
             }
         }
         Screen::Help => {
@@ -342,21 +381,24 @@ fn frame(game: &mut Game, assets: &Assets, controls: &Controls, audio: &mut Audi
                 game.show(game.back);
             }
         }
-        Screen::Card => {
-            let number = game.world.number;
-            menus::card(&view, number, (game.since * 4.0).min(1.0));
-            // Once the card has faded in, a short stall does not show.
-            if game.since > 0.4 && audio.wanted() != Some(Track::for_level(number)) {
-                let tracks = [Track::for_level(number), Track::Boss];
-                audio.prepare(&tracks[..if game.world.has_boss() { 2 } else { 1 }]);
-                audio.music(Some(tracks[0]));
+        Screen::Opening => {
+            if menus::opening(&view, game, controls) {
+                game.start_level(1, audio);
             }
-            if game.since > 1.5 {
+        }
+        Screen::Card => {
+            if game.since == 0.0 {
+                view.prepare_letters();
+            }
+            if menus::card(&view, game, controls) {
                 game.show(Screen::Playing);
             }
         }
         Screen::Playing => {
             hud::draw(&view, game, audio.muted);
+            if let Some((place, left)) = game.reading {
+                hud::scroll(&view, game.world.number, place, left);
+            }
             let dark = match game.leaving {
                 Some(t) => t / FADE,
                 None => 1.0 - game.since / FADE,
@@ -370,7 +412,7 @@ fn frame(game: &mut Game, assets: &Assets, controls: &Controls, audio: &mut Audi
                 game.show(Screen::Playing);
                 game.since = FADE;
             }
-            Some(PauseChoice::Restart) => game.start_level(game.world.number),
+            Some(PauseChoice::Restart) => game.start_level(game.world.number, audio),
             Some(PauseChoice::Settings) => {
                 game.back = Screen::Paused;
                 game.show(Screen::Settings);
@@ -395,16 +437,21 @@ fn frame(game: &mut Game, assets: &Assets, controls: &Controls, audio: &mut Audi
         Screen::Result => {
             if menus::result(&view, game, controls) {
                 if game.world.number < LEVELS {
-                    game.start_level(game.world.number + 1);
+                    game.start_level(game.world.number + 1, audio);
                 } else {
                     audio.prepare(&[Track::Title]);
                     audio.music(Some(Track::Title));
-                    game.show(Screen::Victory);
+                    game.show(Screen::Ending);
                 }
             }
         }
+        Screen::Ending => {
+            if menus::ending(&view, game, controls) {
+                game.show(Screen::Victory);
+            }
+        }
         Screen::Victory => {
-            if menus::victory(&view, game, controls, &game.save) {
+            if menus::victory(&view, game, controls) {
                 game.show(Screen::Title);
             }
         }
@@ -426,7 +473,7 @@ fn frame(game: &mut Game, assets: &Assets, controls: &Controls, audio: &mut Audi
         );
     }
 
-    let after = (game.screen, game.cursor, game.save.music, game.save.effects);
+    let after = (game.screen, game.cursor, game.save.music, game.save.effects, game.binding);
     if before.0 != Screen::Playing && after != before && game.screen != Screen::Defeat {
         audio.cue(if after.0 == before.0 { Cue::Select } else { Cue::Confirm }, 0.4);
     }
@@ -438,12 +485,13 @@ pub async fn run() {
     audio.prepare(&[Track::Title]);
     let mut controls = Controls::new(unsafe { touch_screen() } != 0);
     let mut game = Game::new();
+    View::new(&assets, Vec2::ZERO, game.touch).prepare_letters();
     unsafe { game_ready() };
 
     loop {
         let dt = get_frame_time().min(0.1);
         game.since += dt;
-        controls.read(game.screen == Screen::Playing);
+        controls.read(game.screen == Screen::Playing, &game.save.keys);
         game.touch = controls.touch();
         if controls.mute {
             audio.muted = !audio.muted;
@@ -452,6 +500,8 @@ pub async fn run() {
         audio.effects_volume = game.save.effects as f32 * 0.1;
         audio.hushed = game.screen == Screen::Paused;
         audio.update(dt);
+        // Music is made a little at a time, faster while nothing moves.
+        audio.compose(if game.screen == Screen::Playing { 0.004 } else { 0.012 });
         frame(&mut game, &assets, &controls, &mut audio, dt);
         next_frame().await;
     }

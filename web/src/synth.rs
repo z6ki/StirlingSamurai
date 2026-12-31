@@ -1,4 +1,4 @@
-//! All music and most sound effects are played by these small instruments when the game starts,
+//! All music and every sound effect is played by these small instruments when the game starts,
 //! which keeps the download small and lets every tune loop without a gap.
 use std::f32::consts::TAU;
 
@@ -12,16 +12,30 @@ pub enum Track {
     Temple,
     Night,
     Snow,
+    Cave,
+    Harbour,
     Castle,
+    Storm,
     Boss,
 }
 
 impl Track {
-    pub const ALL: [Self; 7] =
-        [Self::Title, Self::Forest, Self::Temple, Self::Night, Self::Snow, Self::Castle, Self::Boss];
+    pub const ALL: [Self; 10] = [
+        Self::Title,
+        Self::Forest,
+        Self::Temple,
+        Self::Night,
+        Self::Snow,
+        Self::Cave,
+        Self::Harbour,
+        Self::Castle,
+        Self::Storm,
+        Self::Boss,
+    ];
 
+    /// The last level is quiet until its boss wakes.
     pub fn for_level(number: usize) -> Self {
-        [Self::Forest, Self::Temple, Self::Night, Self::Snow, Self::Castle, Self::Night][number - 1]
+        Self::ALL[1..9].get(number - 1).copied().unwrap_or(Self::Night)
     }
 }
 
@@ -55,22 +69,36 @@ pub enum Cue {
     Confirm,
     Victory,
     Defeat,
+    Clash,
+    Hurt,
+    Death,
+    Coin,
+    Growl,
+    Howl,
+    Caw,
+    Seal,
+    Loose,
+    Thunder,
+    Turn,
 }
 
 impl Cue {
     /// In the order they are declared, so a cue's number is its place here.
     #[rustfmt::skip]
-    pub const ALL: [Self; 28] = [
+    pub const ALL: [Self; 39] = [
         Self::Step, Self::Jump, Self::SecondJump, Self::Land, Self::Dash, Self::Swing, Self::Finisher,
         Self::Special, Self::Throw, Self::Hit, Self::HeavyHit, Self::Slain, Self::Blocked, Self::Parry,
         Self::Warn, Self::Alert, Self::Slam, Self::Heart, Self::Scroll, Self::Shrine, Self::Crumble,
         Self::Smash, Self::Gong, Self::BossDown, Self::Select, Self::Confirm, Self::Victory, Self::Defeat,
+        Self::Clash, Self::Hurt, Self::Death, Self::Coin, Self::Growl, Self::Howl, Self::Caw, Self::Seal,
+        Self::Loose, Self::Thunder, Self::Turn,
     ];
 
     /// Often heard sounds come in several versions so they do not grate.
     pub fn versions(self) -> u32 {
         match self {
             Self::Step | Self::Swing | Self::Hit => 3,
+            Self::Clash | Self::Hurt | Self::Growl | Self::Caw => 2,
             _ => 1,
         }
     }
@@ -321,53 +349,43 @@ impl Tape {
         self.whoosh(at, 6000.0, 4000.0, volume * 0.8, 0.05, 0.05);
     }
 
-    /// Room echo. A loop is run through twice so its tail is already sounding at the start.
-    fn room(&mut self, wet: f32) {
-        let passes = if self.looped { 2 } else { 1 };
-        for (channel, spread) in [(&mut self.left, 0), (&mut self.right, 23)] {
-            let dry = channel.clone();
-            let mut combs = [1129, 1277, 1399, 1523].map(|d| (vec![0.0f32; d + spread], 0usize, 0.0f32));
-            let mut passers = [403, 137].map(|d| (vec![0.0f32; d + spread], 0usize));
-            for pass in 0..passes {
-                for (i, input) in dry.iter().enumerate() {
-                    let mut sum = 0.0;
-                    for (line, k, soft) in &mut combs {
-                        let out = line[*k];
-                        *soft += (out - *soft) * 0.6;
-                        line[*k] = input * 0.25 + *soft * 0.82;
-                        *k = (*k + 1) % line.len();
-                        sum += out;
-                    }
-                    for (line, k) in &mut passers {
-                        let held = line[*k];
-                        line[*k] = sum + held * 0.5;
-                        sum = held - sum * 0.5;
-                        *k = (*k + 1) % line.len();
-                    }
-                    if pass + 1 == passes {
-                        channel[i] = input + sum * wet;
-                    }
-                }
-            }
-        }
+    /// A throat: a buzzing source through two vowel filters. `bend` gives the pitch over 0 to 1.
+    fn voice(&mut self, volume: f32, seconds: f32, rough: f32, bend: impl Fn(f32) -> f32, vowel: [f32; 2]) {
+        let mut noise = Noise(self.noise.next().to_bits() | 1);
+        let (mut low, mut high) = (Filter::default(), Filter::default());
+        let (mut phase, mut jitter) = (0.0f32, 0.0);
+        let n = (seconds * SR) as usize;
+        let sound: Vec<f32> = (0..n)
+            .map(|i| {
+                let k = i as f32 / n as f32;
+                jitter += (noise.next() - jitter) * 0.004;
+                phase = (phase + bend(k) * (1.0 + jitter * rough * 6.0) / SR).fract();
+                let growl = 1.0 - rough * 0.6 * (0.5 + 0.5 * (TAU * 31.0 * i as f32 / SR).sin());
+                let source = (phase * 2.0 - 1.0) * growl + noise.next() * rough * 0.5;
+                let open = low.run(source, vowel[0], 0.35).1 + 0.6 * high.run(source, vowel[1], 0.3).1;
+                let shape = (k / 0.12).min(1.0) * ((1.0 - k) / 0.4).min(1.0);
+                open * shape * volume
+            })
+            .collect();
+        self.lay(0.0, 0.0, sound);
     }
 
-    /// WAV with this average loudness.
-    fn settle(&self, average: f32) -> Vec<u8> {
-        let sum: f32 = self.left.iter().chain(&self.right).map(|s| s * s).sum();
-        self.encode(average / (sum / self.left.len() as f32 / 2.0).sqrt())
+    fn room(&mut self, wet: f32) {
+        Room::new(self.looped).run(self, wet, usize::MAX);
     }
 
     /// WAV with its loudest point at about `peak`.
     fn wav(&self, peak: f32) -> Vec<u8> {
         let loudest = self.left.iter().chain(&self.right).fold(1e-6f32, |m, s| m.max(s.abs()));
-        self.encode(1.35 * peak / loudest)
+        let mut out = self.header();
+        self.encode(1.35 * peak / loudest, 0..self.left.len(), &mut out);
+        out
     }
 
-    /// 16-bit stereo.
-    fn encode(&self, gain: f32) -> Vec<u8> {
+    /// The start of a WAV file: 16-bit stereo.
+    fn header(&self) -> Vec<u8> {
         let size = self.left.len() * 4;
-        let mut out = Vec::with_capacity(size + 44);
+        let mut out = Vec::with_capacity(size + HEADER);
         out.extend_from_slice(b"RIFF");
         out.extend_from_slice(&(size as u32 + 36).to_le_bytes());
         out.extend_from_slice(b"WAVEfmt \x10\0\0\0\x01\0\x02\0");
@@ -375,14 +393,86 @@ impl Tape {
         out.extend_from_slice(&(RATE as u32 * 4).to_le_bytes());
         out.extend_from_slice(b"\x04\0\x10\0data");
         out.extend_from_slice(&(size as u32).to_le_bytes());
-        for (l, r) in self.left.iter().zip(&self.right) {
+        out
+    }
+
+    fn encode(&self, gain: f32, part: std::ops::Range<usize>, out: &mut Vec<u8>) {
+        for (l, r) in self.left[part.clone()].iter().zip(&self.right[part]) {
             for s in [l, r] {
                 // Soft limiting rounds off the peaks that the extra gain pushes up.
                 let v = (s * gain).tanh().clamp(-0.98, 0.98);
                 out.extend_from_slice(&((v * 32767.0) as i16).to_le_bytes());
             }
         }
-        out
+    }
+}
+
+const HEADER: usize = 44;
+
+/// Echo of a wooden hall, in one channel.
+struct Hall {
+    combs: [(Vec<f32>, usize, f32); 4],
+    passers: [(Vec<f32>, usize); 2],
+}
+
+impl Hall {
+    fn new(spread: usize) -> Self {
+        Self {
+            combs: [1129, 1277, 1399, 1523].map(|d| (vec![0.0; d + spread], 0, 0.0)),
+            passers: [403, 137].map(|d| (vec![0.0; d + spread], 0)),
+        }
+    }
+
+    fn echo(&mut self, input: f32) -> f32 {
+        let mut sum = 0.0;
+        for (line, k, soft) in &mut self.combs {
+            let out = line[*k];
+            *soft += (out - *soft) * 0.6;
+            line[*k] = input * 0.25 + *soft * 0.82;
+            *k = if *k + 1 == line.len() { 0 } else { *k + 1 };
+            sum += out;
+        }
+        for (line, k) in &mut self.passers {
+            let held = line[*k];
+            line[*k] = sum + held * 0.5;
+            sum = held - sum * 0.5;
+            *k = if *k + 1 == line.len() { 0 } else { *k + 1 };
+        }
+        sum
+    }
+}
+
+/// Lays an echo over a tape, as far at a time as asked.
+struct Room {
+    halls: [Hall; 2],
+    at: usize,
+    /// Going through the end of a loop first leaves its tail sounding at the start.
+    warming: bool,
+}
+
+const TAIL: usize = RATE * 2;
+
+impl Room {
+    fn new(looped: bool) -> Self {
+        Self { halls: [Hall::new(0), Hall::new(23)], at: 0, warming: looped }
+    }
+
+    /// Returns true once the whole tape is done.
+    fn run(&mut self, tape: &mut Tape, wet: f32, count: usize) -> bool {
+        let n = tape.left.len();
+        if std::mem::take(&mut self.warming) {
+            for i in n.saturating_sub(TAIL)..n {
+                self.halls[0].echo(tape.left[i]);
+                self.halls[1].echo(tape.right[i]);
+            }
+        }
+        let end = self.at.saturating_add(count).min(n);
+        for i in self.at..end {
+            tape.left[i] += self.halls[0].echo(tape.left[i]) * wet;
+            tape.right[i] += self.halls[1].echo(tape.right[i]) * wet;
+        }
+        self.at = end;
+        end == n
     }
 }
 
@@ -530,6 +620,84 @@ fn score(track: Track) -> Score {
             beats: &["................", "O.......x.......", "O...x...o..ox..."],
             drive: false,
         },
+        Track::Cave => Score {
+            scale: IN_SCALE,
+            root: 50.0,
+            tempo: 84.0,
+            koto: &[
+                "0 . . . 3 . . 4 . . 1 . . . . . 0 . . . 2 . . 1 . . 4, . . . . .",
+                "3 . 4 . . . 0' . . 4 . 3 . . . . 2 . 3 . . . 1 . 0 . . . 1 . . .",
+                "0 3 0' 3 . . 1 4 1' 4 . . 0 3 0' 3 2 . . . 1 2 1 . 0 . 4, . 0 . . .",
+            ],
+            flute: &[
+                "3 - - - - - - - 4 - - - 3 - 1 - 2 - - - - - 1 - 0 - - - - - . .",
+                "0' - - - - - 1' - 0' - - - - - . . 4 - - - 3 - 1 - 0 - - - - - . .",
+            ],
+            form: &[
+                (0, None, 0),
+                (0, Some(0), 1),
+                (1, None, 1),
+                (2, None, 2),
+                (1, Some(1), 2),
+                (2, Some(0), 2),
+            ],
+            bass: [0, 0, 1, 0],
+            beats: &["o...............", "O.......x.......", "O..x..o.....x.o."],
+            drive: false,
+        },
+        Track::Harbour => Score {
+            scale: HIRAJOSHI,
+            root: 55.0,
+            tempo: 116.0,
+            koto: &[
+                "0 . 3 2 0 . 2 3 4 . 3 2 3 . . . 0 . 3 2 0 . 2 0 4, . 0 . 0 . . .",
+                "3 . 0' 4 3 . 4 0' 2' . 0' 4 3 . . . 4 . 3 2 3 . 2 0 2 . 4, . 0 . . .",
+                "0' 0' 4 3 4 . 3 2 3 3 2 0 2 . 0 . 0' 0' 4 3 4 . 0' 2' 0' . 4 3 0' . . .",
+            ],
+            flute: &[
+                "3 - - 4 3 - 2 - 0 - - - 2 - 3 - 4 - - 3 2 - 3 - 0 - - - - - . .",
+                "0' - - 2' 0' - 4 - 3 - - - 4 - 0' - 2' - - 0' 4 - 3 - 0' - - - - - . .",
+            ],
+            form: &[
+                (0, None, 1),
+                (0, Some(0), 1),
+                (1, None, 2),
+                (1, Some(1), 2),
+                (2, None, 2),
+                (2, Some(1), 2),
+                (0, Some(0), 1),
+            ],
+            bass: [0, 3, 4, 0],
+            beats: &["O.......o.......", "O..o..x.O..o..x.", "O..o..x.O.oo..xx"],
+            drive: false,
+        },
+        Track::Storm => Score {
+            scale: HIRAJOSHI,
+            root: 57.0,
+            tempo: 140.0,
+            koto: &[
+                "0 2 3 0 2 3 0 2 3 4 3 2 3 . 0 . 0 2 3 0 2 3 4 0' 4 . 3 . 2 . . .",
+                "0' . 4 0' . 4 3 . 4 . 3 4 . 3 2 . 3 . 2 3 . 2 0 . 2 0 4, 0 0 . . .",
+                "0' 2' 0' 4 0' 4 3 4 3 4 3 2 3 2 0 2 0 2 3 4 0' 4 3 4 0' 2' 3' 2' 0' . . .",
+            ],
+            flute: &[
+                "0' - - - 4 - - - 3 - 4 - 0' - - - 2' - - - 0' - 4 - 3 - - - - - . .",
+                "3' - - - 2' - 0' - 2' - - - 4 - - - 0' - 4 - 3 - 2 - 0 - - - - - . .",
+            ],
+            form: &[
+                (0, None, 1),
+                (0, Some(0), 2),
+                (1, None, 1),
+                (1, Some(0), 2),
+                (2, None, 2),
+                (2, Some(1), 2),
+                (0, None, 1),
+                (1, Some(1), 2),
+            ],
+            bass: [0, 4, 3, 4],
+            beats: &["O.......O.......", "O..O....O..O..x.", "O..Oo.x.O.oOo.xx"],
+            drive: true,
+        },
         Track::Castle => Score {
             scale: IN_SCALE,
             root: 57.0,
@@ -610,77 +778,145 @@ impl Score {
     }
 }
 
-pub fn music(track: Track) -> Vec<u8> {
-    let s = score(track);
-    let eighth = 30.0 / s.tempo;
-    let phrase = eighth * 32.0;
-    let mut tape = Tape::new(phrase * s.form.len() as f32, true);
+enum Sound {
+    Pluck { note: f32, volume: f32, seconds: f32, bright: f32, pan: f32 },
+    Flute { note: f32, seconds: f32 },
+    Pad { note: f32, volume: f32, seconds: f32 },
+    Bow { note: f32, volume: f32, seconds: f32 },
+    Taiko(f32),
+    Rim(f32),
+    Bell(f32),
+}
 
-    for (part, &(koto, flute, energy)) in s.form.iter().enumerate() {
-        let start = part as f32 * phrase;
-        for (i, _, step) in Score::read(s.koto[koto]) {
-            let loose = tape.noise.next() * 0.006;
-            let accent = if i % 8 == 0 {
-                0.34
-            } else if i % 2 == 0 {
-                0.27
-            } else {
-                0.21
-            };
-            let at = start + i as f32 * eighth + loose;
-            tape.pluck(at, s.note(step), accent, 1.6, 0.75, -0.25);
-            // The first beat of each bar gets a low octave, as a koto player's thumb would.
-            if i % 8 == 0 {
-                tape.pluck(at + 0.012, s.note(step - 5), accent * 0.6, 1.8, 0.5, -0.1);
-            }
-        }
-        if let Some(flute) = flute {
-            for (i, len, step) in Score::read(s.flute[flute]) {
-                let seconds = len as f32 * eighth * 0.96;
-                tape.flute(start + i as f32 * eighth, s.note(step + 5), 0.17, seconds, 0.3);
-            }
-        }
-        for (bar, step) in s.bass.iter().enumerate() {
-            let at = start + bar as f32 * 8.0 * eighth;
-            let low = s.note(step - 10);
-            tape.pad(at, low + 12.0, if s.drive { 0.05 } else { 0.07 }, eighth * 8.0);
-            tape.pad(at, low + 19.0, 0.035, eighth * 8.0);
-            if energy > 0 {
-                for beat in [0.0, 3.0, 6.0] {
-                    tape.pluck(at + beat * eighth, low, 0.34, 1.2, 0.18, 0.0);
+enum Stage {
+    Playing,
+    Echoing(Box<Room>),
+    Writing { gain: f32, out: Vec<u8> },
+}
+
+/// Works on one tune in small steps, so that the picture keeps moving while music is made.
+pub struct Composer {
+    pub track: Track,
+    tape: Tape,
+    notes: Vec<(f32, Sound)>,
+    stage: Stage,
+    loudness: f32,
+}
+
+impl Composer {
+    pub fn new(track: Track) -> Self {
+        let s = score(track);
+        let eighth = 30.0 / s.tempo;
+        let phrase = eighth * 32.0;
+        let tape = Tape::new(phrase * s.form.len() as f32, true);
+        let mut loose = Noise(0x0bad_cafe);
+        let mut notes = Vec::new();
+        for (part, &(koto, flute, energy)) in s.form.iter().enumerate() {
+            let start = part as f32 * phrase;
+            for (i, _, step) in Score::read(s.koto[koto]) {
+                let volume = [0.34, 0.21, 0.27, 0.21, 0.27, 0.21, 0.27, 0.21][i % 8];
+                let at = start + i as f32 * eighth + loose.next() * 0.006;
+                let note = s.note(step);
+                notes.push((at, Sound::Pluck { note, volume, seconds: 1.6, bright: 0.75, pan: -0.25 }));
+                // The first beat of each bar gets a low octave, as a koto player's thumb would.
+                if i % 8 == 0 {
+                    let (note, volume) = (s.note(step - 5), volume * 0.6);
+                    notes.push((
+                        at + 0.012,
+                        Sound::Pluck { note, volume, seconds: 1.8, bright: 0.5, pan: -0.1 },
+                    ));
                 }
             }
-            if s.drive {
-                for i in 0..16 {
-                    let accent = if i % 4 == 0 { 0.16 } else { 0.09 };
-                    let lift = if i % 8 == 6 { 12.0 } else { 0.0 };
-                    tape.bow(at + i as f32 * eighth / 2.0, low + 12.0 + lift, accent, eighth * 0.48);
+            if let Some(flute) = flute {
+                for (i, len, step) in Score::read(s.flute[flute]) {
+                    let seconds = len as f32 * eighth * 0.96;
+                    notes.push((start + i as f32 * eighth, Sound::Flute { note: s.note(step + 5), seconds }));
                 }
             }
-            let line = s.beats[energy as usize].bytes().enumerate();
-            for (i, hit) in line {
-                let when = at + i as f32 * eighth / 2.0;
-                match hit {
-                    b'O' => tape.taiko(when, 0.55),
-                    b'o' => tape.taiko(when, 0.28),
-                    b'x' => tape.rim(when, 0.24),
-                    _ => {}
+            for (bar, step) in s.bass.iter().enumerate() {
+                let at = start + bar as f32 * 8.0 * eighth;
+                let low = s.note(step - 10);
+                let seconds = eighth * 8.0;
+                let volume = if s.drive { 0.05 } else { 0.07 };
+                notes.push((at, Sound::Pad { note: low + 12.0, volume, seconds }));
+                notes.push((at, Sound::Pad { note: low + 19.0, volume: 0.035, seconds }));
+                if energy > 0 {
+                    for beat in [0.0, 3.0, 6.0] {
+                        let bass =
+                            Sound::Pluck { note: low, volume: 0.34, seconds: 1.2, bright: 0.18, pan: 0.0 };
+                        notes.push((at + beat * eighth, bass));
+                    }
+                }
+                if s.drive {
+                    for i in 0..16 {
+                        let volume = if i % 4 == 0 { 0.16 } else { 0.09 };
+                        let note = low + if i % 8 == 6 { 24.0 } else { 12.0 };
+                        let bow = Sound::Bow { note, volume, seconds: eighth * 0.48 };
+                        notes.push((at + i as f32 * eighth / 2.0, bow));
+                    }
+                }
+                for (i, hit) in s.beats[energy as usize].bytes().enumerate() {
+                    let when = at + i as f32 * eighth / 2.0;
+                    match hit {
+                        b'O' => notes.push((when, Sound::Taiko(0.55))),
+                        b'o' => notes.push((when, Sound::Taiko(0.28))),
+                        b'x' => notes.push((when, Sound::Rim(0.24))),
+                        _ => {}
+                    }
                 }
             }
-        }
-        // A fill leads into the next phrase.
-        if energy == 2 {
-            for (i, v) in [0.2, 0.26, 0.34, 0.44].iter().enumerate() {
-                tape.taiko(start + phrase - eighth * (2.0 - i as f32 * 0.5), *v);
+            // A fill leads into the next phrase.
+            if energy == 2 {
+                for (i, v) in [0.2, 0.26, 0.34, 0.44].into_iter().enumerate() {
+                    notes.push((start + phrase - eighth * (2.0 - i as f32 * 0.5), Sound::Taiko(v)));
+                }
+            }
+            if part % 4 == 0 {
+                notes.push((start, Sound::Bell(s.note(10))));
             }
         }
-        if part % 4 == 0 {
-            tape.bell(start, s.note(10), 0.10, 3.0, 0.5);
-        }
+        // Quiet tunes come up to the same level; fights stay a little louder.
+        let loudness = if s.drive { 0.15 } else { 0.115 };
+        Self { track, tape, notes, stage: Stage::Playing, loudness }
     }
-    tape.room(0.30);
-    // Quiet tunes come up to the same level; fights stay a little louder.
-    tape.settle(if s.drive { 0.15 } else { 0.115 })
+
+    /// Does a few milliseconds of work. Returns the finished WAV once there is nothing left to do.
+    pub fn work(&mut self) -> Option<Vec<u8>> {
+        const BLOCK: usize = 16_384;
+        let tape = &mut self.tape;
+        match &mut self.stage {
+            Stage::Playing => match self.notes.pop() {
+                Some((at, sound)) => match sound {
+                    Sound::Pluck { note, volume, seconds, bright, pan } => {
+                        tape.pluck(at, note, volume, seconds, bright, pan);
+                    }
+                    Sound::Flute { note, seconds } => tape.flute(at, note, 0.17, seconds, 0.3),
+                    Sound::Pad { note, volume, seconds } => tape.pad(at, note, volume, seconds),
+                    Sound::Bow { note, volume, seconds } => tape.bow(at, note, volume, seconds),
+                    Sound::Taiko(volume) => tape.taiko(at, volume),
+                    Sound::Rim(volume) => tape.rim(at, volume),
+                    Sound::Bell(note) => tape.bell(at, note, 0.10, 3.0, 0.5),
+                },
+                None => self.stage = Stage::Echoing(Box::new(Room::new(true))),
+            },
+            Stage::Echoing(room) => {
+                if room.run(tape, 0.30, BLOCK) {
+                    let sum: f32 = tape.left.iter().chain(&tape.right).map(|s| s * s).sum();
+                    let gain = self.loudness / (sum / tape.left.len() as f32 / 2.0).sqrt();
+                    self.stage = Stage::Writing { gain, out: tape.header() };
+                }
+            }
+            Stage::Writing { gain, out } => {
+                let from = (out.len() - HEADER) / 4;
+                let to = (from + BLOCK).min(tape.left.len());
+                tape.encode(*gain, from..to, out);
+                if to == tape.left.len() {
+                    return Some(std::mem::take(out));
+                }
+            }
+        }
+        None
+    }
 }
 
 pub fn effect(cue: Cue, version: u32) -> Vec<u8> {
@@ -802,6 +1038,62 @@ pub fn effect(cue: Cue, version: u32) -> Vec<u8> {
             t.pluck(0.06, 76.0, 0.5, 0.6, 0.8, 0.0);
             t.rim(0.0, 0.6);
         }
+        Cue::Clash => {
+            t.whoosh(0.0, 1500.0 + v * 300.0, 5200.0, 1.0, 0.2, 0.55);
+            t.clang(0.05, 2700.0 + v * 260.0, 0.16, 0.35);
+        }
+        Cue::Hurt => {
+            let base = 175.0 - v * 22.0;
+            t.voice(1.0, 0.26, 0.5, move |k| base * (1.25 - 0.55 * k), [620.0, 1250.0]);
+            t.drum(0.0, 190.0, 60.0, 0.8, 0.1, 0.0);
+        }
+        Cue::Death => {
+            t.voice(1.0, 0.75, 0.6, |k| 190.0 * (1.15 - 0.65 * k), [560.0, 1050.0]);
+            t.drum(0.0, 170.0, 42.0, 0.9, 0.3, 0.0);
+            t.drum(0.62, 120.0, 40.0, 0.8, 0.2, 0.0);
+            echo = 0.35;
+        }
+        Cue::Coin => {
+            t.bell(0.0, 88.0, 0.5, 0.35, 0.0);
+            t.bell(0.055, 95.0, 0.6, 0.6, 0.0);
+        }
+        Cue::Growl => {
+            let base = 72.0 + v * 9.0;
+            t.voice(1.0, 0.6, 1.0, move |k| base * (1.0 + 0.35 * (k * 3.1).sin()), [380.0, 900.0]);
+        }
+        Cue::Howl => {
+            let bend = |k: f32| 250.0 + 300.0 * (k * 5.0).min(1.0) - 170.0 * ((k - 0.6) * 2.5).max(0.0);
+            t.voice(0.8, 1.7, 0.12, bend, [520.0, 950.0]);
+            t.voice(0.5, 1.5, 0.12, move |k| bend(k) * 1.26, [600.0, 1100.0]);
+            echo = 0.7;
+        }
+        Cue::Caw => {
+            let base = 520.0 + v * 60.0;
+            t.voice(1.0, 0.24, 0.9, move |k| base * (1.1 - 0.35 * k), [1250.0, 2300.0]);
+        }
+        Cue::Seal => {
+            for (i, note) in [57.0, 64.0, 69.0, 76.0].iter().enumerate() {
+                t.bell(i as f32 * 0.06, *note, 0.5, 1.4, 0.0);
+            }
+            t.whoosh(0.0, 5000.0, 900.0, 0.6, 0.5, 0.05);
+            t.taiko(0.0, 0.7);
+            echo = 0.4;
+        }
+        Cue::Loose => {
+            for i in 0..4 {
+                let f = 1800.0 + t.noise.next() * 500.0;
+                t.whoosh(i as f32 * 0.06, f, 900.0, 0.7, 0.05, 0.1);
+            }
+        }
+        Cue::Thunder => {
+            t.whoosh(0.0, 7000.0, 900.0, 1.0, 0.16, 0.02);
+            t.whoosh(0.03, 900.0, 90.0, 1.0, 1.6, 0.02);
+            t.drum(0.02, 110.0, 32.0, 1.0, 0.6, 0.0);
+            t.whoosh(0.4, 200.0, 70.0, 0.9, 1.2, 0.3);
+            echo = 0.3;
+        }
+        // A page of the story.
+        Cue::Turn => t.whoosh(0.0, 2400.0, 5200.0, 0.6, 0.16, 0.5),
         Cue::Victory => {
             let tune = [
                 (0.0, 69.0),
@@ -840,10 +1132,10 @@ pub fn effect(cue: Cue, version: u32) -> Vec<u8> {
 fn length(cue: Cue) -> f32 {
     match cue {
         Cue::Step | Cue::Throw | Cue::Select => 0.18,
-        Cue::Special | Cue::Parry | Cue::Scroll => 2.0,
+        Cue::Special | Cue::Parry | Cue::Scroll | Cue::Howl | Cue::Thunder | Cue::Seal => 2.0,
         Cue::Shrine => 2.6,
         Cue::Gong | Cue::BossDown | Cue::Victory | Cue::Defeat => 3.8,
-        Cue::Slam | Cue::Slain | Cue::Heart | Cue::Confirm => 1.0,
+        Cue::Slam | Cue::Slain | Cue::Heart | Cue::Confirm | Cue::Coin | Cue::Death | Cue::Growl => 1.2,
         _ => 0.5,
     }
 }

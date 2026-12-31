@@ -1,11 +1,15 @@
 //! The level itself: scenery, ground, props, light and weather.
+use super::assets::{Placing, Pose};
 use super::effects::{CREAM, GOLD, JADE, RED};
 use super::view::{fade, View, INK};
 use super::Game;
 use macroquad::prelude::*;
 use stirling_samurai::body::Ride;
 use stirling_samurai::level::{Level, TILE};
-use stirling_samurai::world::ROCK_RADIUS;
+use stirling_samurai::world::{BOLT_WARNING, LOOSE_TIME, ROCK_RADIUS};
+
+/// The scenery of the last level also stands behind the menus.
+pub const DUSK: usize = 9;
 
 /// What gives each level its mood.
 struct Mood {
@@ -23,17 +27,23 @@ enum Weather {
     Fireflies,
     Snow,
     Embers,
+    /// Specks in the light of a cave.
+    Dust,
+    Rain,
 }
 
 const LAMP: Color = Color::new(1.0, 0.72, 0.35, 1.0);
 
 fn mood(number: usize) -> Mood {
     let (weather, shade, edges) = match number {
-        1 => (Weather::Leaves, Color::new(0.16, 0.05, 0.20, 0.12), 0.8),
-        2 => (Weather::Petals, Color::new(0.30, 0.20, 0.45, 0.05), 0.35),
-        3 => (Weather::Fireflies, Color::new(0.02, 0.05, 0.18, 0.14), 0.8),
+        1 => (Weather::Leaves, Color::new(0.16, 0.05, 0.20, 0.10), 0.7),
+        2 => (Weather::Petals, Color::new(0.30, 0.20, 0.45, 0.04), 0.3),
+        3 => (Weather::Fireflies, Color::new(0.02, 0.05, 0.18, 0.12), 0.8),
         4 => (Weather::Snow, Color::new(0.20, 0.30, 0.55, 0.08), 0.45),
-        5 => (Weather::Embers, Color::new(0.25, 0.04, 0.02, 0.12), 0.8),
+        5 => (Weather::Dust, Color::new(0.02, 0.01, 0.08, 0.22), 1.0),
+        6 => (Weather::Rain, Color::new(0.05, 0.12, 0.20, 0.12), 0.7),
+        7 => (Weather::Embers, Color::new(0.25, 0.04, 0.02, 0.12), 0.8),
+        8 => (Weather::Rain, Color::new(0.04, 0.02, 0.16, 0.14), 0.85),
         _ => (Weather::Petals, Color::new(0.25, 0.02, 0.10, 0.12), 0.8),
     };
     Mood { weather, shade, edges }
@@ -61,7 +71,7 @@ pub fn scenery(view: &View, number: usize, scroll: f32) {
         if i == 0 {
             let (disc, x, y, size, halo) = match number {
                 3 => (&view.assets.props.moon, 0.72, 0.20, 58.0, Color::new(0.6, 0.75, 1.0, 0.5)),
-                6 => (&view.assets.props.sun, 0.20, 0.44, 150.0, Color::new(1.0, 0.45, 0.25, 0.6)),
+                DUSK => (&view.assets.props.sun, 0.20, 0.44, 150.0, Color::new(1.0, 0.45, 0.25, 0.6)),
                 _ => continue,
             };
             let at = view.on(view.size.x * x - scroll * 0.01, view.size.y * y);
@@ -82,6 +92,8 @@ pub fn weather(view: &View, number: usize, scroll: Vec2, near: bool) {
         Weather::Snow => 70,
         Weather::Fireflies => 16,
         Weather::Embers => 34,
+        Weather::Dust => 26,
+        Weather::Rain => 110,
         _ => 18,
     };
     let bright = matches!(kind, Weather::Fireflies | Weather::Embers);
@@ -98,6 +110,8 @@ pub fn weather(view: &View, number: usize, scroll: Vec2, near: bool) {
             Weather::Fireflies => (6.0, -3.0, 30.0),
             Weather::Snow => (-24.0, 46.0, 14.0),
             Weather::Embers => (18.0, -48.0, 16.0),
+            Weather::Dust => (3.0, 7.0, 12.0),
+            Weather::Rain => (-150.0, 620.0, 0.0),
         };
         let swing = (time * (0.6 + b) + a * 9.0).sin() * sway;
         let x = (a * w * 3.0 + time * vx * depth + swing - scroll.x * depth).rem_euclid(w) - 30.0;
@@ -112,7 +126,7 @@ pub fn weather(view: &View, number: usize, scroll: Vec2, near: bool) {
             Weather::Leaves | Weather::Petals => {
                 let color = match (kind, number) {
                     (Weather::Leaves, _) => Color::new(0.86, 0.42 + c * 0.25, 0.18, 0.85),
-                    (_, 6) => Color::new(0.80, 0.12, 0.20, 0.85),
+                    (_, DUSK) => Color::new(0.80, 0.12, 0.20, 0.85),
                     _ => Color::new(1.0, 0.72 + c * 0.15, 0.82, 0.9),
                 };
                 // Turning over in the air shows as the leaf growing thin and wide again.
@@ -121,6 +135,15 @@ pub fn weather(view: &View, number: usize, scroll: Vec2, near: bool) {
                 let wide = long.perp() * 0.45 * turn;
                 draw_triangle(at - long * 0.6, at + wide, at + long * 0.6, color);
                 draw_triangle(at - long * 0.6, at - wide, at + long * 0.6, fade(color, 0.8));
+            }
+            Weather::Dust => {
+                let glint = 0.12 + 0.2 * (0.5 + 0.5 * (time * (0.4 + c) + a * 9.0).sin());
+                draw_rectangle(at.x, at.y, 1.6 * s, 1.6 * s, Color::new(0.75, 0.8, 1.0, glint));
+            }
+            Weather::Rain => {
+                let tail = vec2(3.4, -14.0) * s;
+                let color = Color::new(0.75, 0.85, 1.0, if near { 0.30 } else { 0.18 });
+                draw_line(at.x, at.y, at.x + tail.x, at.y + tail.y, 0.9 * s, color);
             }
             Weather::Fireflies | Weather::Embers => {
                 let pulse = 0.5 + 0.5 * (time * (1.5 + c * 2.0) + a * 9.0).sin();
@@ -173,6 +196,7 @@ fn ground(view: &View, game: &Game) {
     let first = (view.camera.x / TILE).floor() as i32;
     let last = first + (view.size.x / TILE) as i32 + 2;
     let size = Vec2::splat(TILE * view.scale + 0.5);
+    let near = |x: f32| (1.0 - (x - world.player.body.x).abs() / 420.0).clamp(0.35, 1.0);
     for row in 0..level.rows {
         for col in first..=last {
             let (x, y) = (col as f32 * TILE, row as f32 * TILE);
@@ -181,10 +205,12 @@ fn ground(view: &View, game: &Game) {
                     let sides = open_sides(level, col, row);
                     // Rock gets darker with depth.
                     let tone = 1.0 - buried(level, col, row) as f32 * 0.16;
+                    // The rock repeats every two tiles.
+                    let part = (world.number as i32 - 1) * 4 + (row & 1) * 2 + (col & 1);
                     let inset = 0.02;
                     let source = Rect::new(
                         sides as f32 * TILE + inset,
-                        (world.number - 1) as f32 * TILE + inset,
+                        part as f32 * TILE + inset,
                         TILE - inset * 2.0,
                         TILE - inset * 2.0,
                     );
@@ -205,16 +231,17 @@ fn ground(view: &View, game: &Game) {
                         view.prop(&props.cracked, x, y, WHITE);
                     }
                 }
+                b'|' => view.prop(&props.seal, x, y, fade(WHITE, near(x))),
                 b'=' => view.prop(&props.plank, x, y, WHITE),
                 b'^' => view.prop(&props.spikes, x, y, WHITE),
                 b'O' => view.prop(&props.launcher, x, y, WHITE),
                 b'L' => view.prop(&props.lantern, x + 4.0, y + TILE - 47.0, WHITE),
                 b'f' => {
-                    let frame = view.assets.fire.looped(time + col as f32 * 0.13, 0.09);
+                    let frame = view.assets.fire.looped(Pose::Idle, time + col as f32 * 0.13, 0.09);
                     let height = 1.25 + (time * 7.0 + x).sin() * 0.1;
                     view.assets.fire.draw(
                         frame,
-                        super::assets::Placing {
+                        Placing {
                             at: view.at(x + 16.0, y + TILE),
                             scale: vec2(1.1, height) * view.scale,
                             facing: 1.0,
@@ -244,6 +271,77 @@ fn ground(view: &View, game: &Game) {
                 }
             }
             Ride::Slide | Ride::Lift => view.prop(&props.carriage, p.x, p.y, WHITE),
+        }
+    }
+    for spike in world.spikes.iter().filter(|s| s.whole()) {
+        let shaking = spike.loose.is_some_and(|t| t < LOOSE_TIME);
+        let rattle = if shaking { (time * 80.0).sin() * 2.0 } else { 0.0 };
+        view.prop(&props.stalactite, spike.x - 16.0 + rattle, spike.y, WHITE);
+    }
+    for bolt in &world.bolts {
+        view.prop(&props.rod, bolt.x - 16.0, bolt.ground - 48.0, WHITE);
+    }
+}
+
+/// The sea under the piers.
+fn water(view: &View, game: &Game) {
+    let time = get_time() as f32;
+    let top = game.world.level.height() - 30.0 - view.camera.y;
+    view.block(0.0, top, view.size.x, 90.0, Color::new(0.10, 0.20, 0.30, 0.94));
+    for i in 0..26 {
+        let (a, b) = (hash(i * 2), hash(i * 2 + 1));
+        let wide = 14.0 + a * 30.0;
+        let x = (a * 3000.0 + time * (8.0 + b * 14.0) - view.camera.x).rem_euclid(view.size.x + 90.0) - 45.0;
+        let y = top + 2.0 + b * 26.0 + (time * 1.7 + a * 20.0).sin();
+        view.block(x, y, wide, 1.5, Color::new(0.60, 0.80, 0.90, 0.35 - b * 0.2));
+    }
+    view.block(0.0, top, view.size.x, 1.5, Color::new(0.65, 0.82, 0.90, 0.6));
+}
+
+/// What is left to do before a seal, beside it at the player's height.
+fn seals(view: &View, game: &Game) {
+    let body = &game.world.player.body;
+    for seal in &game.world.seals {
+        let x = (seal.col as f32 + 0.5) * TILE;
+        let near = ((330.0 - (x - body.x).abs()) / 70.0).clamp(0.0, 1.0);
+        if near == 0.0 || !(1..100).contains(&seal.left) {
+            continue;
+        }
+        let text = if seal.left == 1 { "1 enemy left".into() } else { format!("{} enemies left", seal.left) };
+        let w = view.measure(&text, 18.0) + 18.0;
+        let at =
+            vec2((x - view.camera.x - w / 2.0).clamp(6.0, view.size.x - w - 6.0), body.y - view.camera.y);
+        view.panel(at.x, at.y - 112.0, w, 24.0, fade(INK, 0.85 * near), fade(RED, near));
+        view.left(&text, at.x + 9.0, at.y - 95.0, 18.0, fade(CREAM, near));
+    }
+}
+
+fn lightning(view: &View, game: &Game) {
+    let time = get_time() as f32;
+    for bolt in &game.world.bolts {
+        if bolt.wait > BOLT_WARNING {
+            continue;
+        }
+        let strike = bolt.wait <= 0.0;
+        let grow = 1.0 - (bolt.wait / BOLT_WARNING).clamp(0.0, 1.0);
+        let color = Color::new(0.65, 0.75, 1.0, 1.0);
+        let top = view.camera.y - 20.0;
+        let tall = bolt.ground - top;
+        let flicker = if strike { 0.5 } else { 0.10 + 0.22 * grow * (time * 40.0).sin().abs() };
+        let at = view.at(bolt.x - 14.0, top);
+        draw_rectangle(at.x, at.y, 28.0 * view.scale, tall * view.scale, fade(color, flicker));
+        view.glow(bolt.x, bolt.ground - 10.0, 30.0 + 60.0 * grow, fade(color, 0.3 + 0.6 * grow));
+        if strike {
+            let seed = (time * 30.0) as u32;
+            let point = |i: u32| {
+                let sway = if i == 8 { 0.0 } else { (hash(seed * 11 + i) - 0.5) * 34.0 };
+                view.at(bolt.x + sway, top + tall * i as f32 / 8.0)
+            };
+            for i in 0..8 {
+                let (a, b) = (point(i), point(i + 1));
+                draw_line(a.x, a.y, b.x, b.y, 7.0 * view.scale, fade(color, 0.6));
+                draw_line(a.x, a.y, b.x, b.y, 2.5 * view.scale, WHITE);
+            }
         }
     }
 }
@@ -383,15 +481,25 @@ fn lights(view: &View, game: &Game) {
             view.glow(x + 16.0, y + 16.0, 40.0, fade(GOLD, 0.45));
         }
     }
+    for seal in &world.seals {
+        let x = (seal.col as f32 + 0.5) * TILE;
+        if seen(x) {
+            view.glow(x, world.player.body.middle(), 95.0, fade(RED, 0.4 * flicker(x)));
+        }
+    }
+    lightning(view, game);
     gl_use_default_material();
 }
 
 fn hints(view: &View, game: &Game, explain: &dyn Fn(&str) -> String) {
     let body = &game.world.player.body;
-    for (x, y, text) in &game.world.hints {
-        let near = 1.0 - ((x + 16.0 - body.x).abs() - 70.0) / 40.0;
+    // The nearest sign only, so that two never cover each other. Readable from where a level starts.
+    let far = |x: f32| (x + 16.0 - body.x).abs();
+    let nearest = game.world.hints.iter().min_by(|a, b| far(a.0).total_cmp(&far(b.0)));
+    if let Some((x, y, text)) = nearest {
+        let near = (230.0 - far(*x)) / 50.0;
         if near <= 0.0 || (y + TILE - body.y).abs() > 130.0 {
-            continue;
+            return;
         }
         let near = near.min(1.0);
         let text = explain(text);
@@ -442,6 +550,9 @@ pub fn draw(view: &View, game: &Game, explain: &dyn Fn(&str) -> String) {
     let number = game.world.number;
     scenery(view, number, view.camera.x.max(0.0));
     weather(view, number, view.camera, false);
+    if number == 6 {
+        water(view, game);
+    }
     furniture(view, game);
     ground(view, game);
     pickups(view, game);
@@ -455,6 +566,7 @@ pub fn draw(view: &View, game: &Game, explain: &dyn Fn(&str) -> String) {
     weather(view, number, view.camera, true);
     if game.screen == super::Screen::Playing {
         hints(view, game, explain);
+        seals(view, game);
     }
 
     let edges = |color| view.picture(&view.assets.vignette, view.frame.point(), view.frame.size(), color);

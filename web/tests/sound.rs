@@ -11,7 +11,18 @@ fn loudness(s: &[f32]) -> f32 {
 #[test]
 fn tunes_are_audible_throughout_and_loop_without_a_click() {
     for track in Track::ALL {
-        let wav = music(track);
+        let mut composer = Composer::new(track);
+        let mut longest = std::time::Duration::ZERO;
+        let wav = loop {
+            let start = std::time::Instant::now();
+            let done = composer.work();
+            longest = longest.max(start.elapsed());
+            if let Some(wav) = done {
+                break wav;
+            }
+        };
+        // Generous, for slow test machines: a step should take a few milliseconds.
+        assert!(longest.as_millis() < 60, "{track:?} stops the picture for {longest:?}");
         if let Ok(dir) = std::env::var("SAVE_SOUNDS") {
             std::fs::write(format!("{dir}/{track:?}.wav"), &wav).expect("save");
         }
@@ -33,7 +44,11 @@ fn effects_start_at_once_and_end_quietly() {
     for (i, cue) in Cue::ALL.into_iter().enumerate() {
         assert_eq!(cue as usize, i);
         for version in 0..cue.versions() {
-            let s = samples(&effect(cue, version));
+            let wav = effect(cue, version);
+            if let Ok(dir) = std::env::var("SAVE_SOUNDS") {
+                std::fs::write(format!("{dir}/{cue:?}{version}.wav"), &wav).expect("save");
+            }
+            let s = samples(&wav);
             let peak = s.iter().fold(0.0f32, |m, v| m.max(v.abs()));
             let first = s.iter().position(|v| v.abs() > peak * 0.1).expect("sound") as f32 / RATE as f32;
             assert!(peak > 0.5 && first < 0.09, "{cue:?} peak {peak}, starts at {first}s");

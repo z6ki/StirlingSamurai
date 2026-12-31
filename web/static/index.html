@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>Stirling Samurai</title>
-<meta name="claude:search" content="Stirling Samurai, a 2D pixel-art action platform game. Six levels with combos, dashes, parries, throwing stars, hidden scrolls and two bosses. Plays with a keyboard, a gamepad or on-screen touch buttons.">
+<meta name="claude:search" content="Stirling Samurai, a 2D pixel-art action platform game. Nine levels and three bosses, with combos, dashes, parries, throwing stars, hidden scrolls and a short story. Plays with a keyboard (WASD or arrows, and the keys can be changed), a gamepad or on-screen touch buttons.">
 <meta name="description" content="A 2D samurai platform game that runs in the browser.">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
 <style>
@@ -20,6 +20,8 @@ canvas { display: block; width: 100%; height: 100%; outline: none; touch-action:
 var register_plugin;
 // Without streaming the game loads from any host, even one that mislabels .wasm files.
 WebAssembly.compileStreaming = undefined;
+// The bundle stops the page with an alert over a graphics extension that the game never uses.
+window.alert = message => console.warn(message);
 // The sound library keeps its AudioContext private, so keep a copy to silence it in hidden tabs.
 {
   const Original = window.AudioContext || window.webkitAudioContext;

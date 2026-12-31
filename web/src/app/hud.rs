@@ -4,6 +4,7 @@ use super::effects::{CREAM, GOLD, JADE, RED};
 use super::view::{fade, View, INK};
 use super::{clock, Game};
 use macroquad::prelude::*;
+use stirling_samurai::level::{INFO, SCROLLS};
 use stirling_samurai::world::FULL_FOCUS;
 
 const LOST: Color = Color::new(0.0, 0.0, 0.0, 0.5);
@@ -45,8 +46,8 @@ pub fn draw(view: &View, game: &Game, muted: bool) {
     view.left(&p.stars.to_string(), 31.0, 62.0, 19.0, CREAM);
     view.picture(&props.coin, view.on(52.0, 49.0), Vec2::splat(14.0 * s), WHITE);
     view.left(&world.coins_taken.to_string(), 70.0, 62.0, 19.0, GOLD);
-    for i in 0..3 {
-        let tint = if i < world.scrolls_taken { WHITE } else { LOST };
+    for i in 0..SCROLLS {
+        let tint = if world.scrolls_taken >> i & 1 == 1 { WHITE } else { fade(WHITE, 0.35) };
         view.picture(&props.scroll, view.on(98.0 + i as f32 * 16.0, 48.0), Vec2::splat(16.0 * s), tint);
     }
 
@@ -85,6 +86,22 @@ pub fn draw(view: &View, game: &Game, muted: bool) {
         let y = view.size.y * 0.42;
         view.block(0.0, y - 34.0, view.size.x, 50.0 * shown, fade(INK, 0.75 * shown));
         view.centred(name, view.size.x / 2.0, y, 36.0, fade(RED, shown));
+    }
+}
+
+/// How long a scroll's text stays.
+pub const READING: f32 = 7.0;
+
+/// The text of a scroll that was just found.
+pub fn scroll(view: &View, number: usize, place: usize, left: f32) {
+    let shown = (left * 3.0).min((READING - left) * 4.0).clamp(0.0, 1.0);
+    let lines = view.wrap(INFO[number - 1].scrolls[place], 19.0, 330.0);
+    let (w, h) = (380.0, 34.0 + lines.len() as f32 * 19.0);
+    let (x, y) = ((view.size.x - w) / 2.0, 76.0 - (1.0 - shown) * 10.0);
+    view.panel(x, y, w, h, fade(INK, 0.9 * shown), fade(GOLD, 0.8 * shown));
+    view.centred("From Kage's diary", x + w / 2.0, y + 18.0, 16.0, fade(GOLD, shown));
+    for (i, line) in lines.iter().enumerate() {
+        view.centred(line, x + w / 2.0, y + 38.0 + i as f32 * 19.0, 19.0, fade(CREAM, shown));
     }
 }
 

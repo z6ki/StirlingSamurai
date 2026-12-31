@@ -45,14 +45,13 @@ pub struct Label {
 /// A copy of the player left behind by a dash.
 pub struct Ghost {
     pub at: Vec2,
-    pub pose: Pose,
-    pub frame: usize,
+    pub pose: (Pose, usize),
     pub facing: f32,
     pub life: f32,
 }
 
 const SCARF: usize = 8;
-const SCARF_LINK: f32 = 4.5;
+const SCARF_LINK: f32 = 4.0;
 
 pub struct Effects {
     pub sparks: Vec<Spark>,
@@ -294,6 +293,21 @@ impl Effects {
                 self.burst(at, dust);
                 self.shake = self.shake.max(if event.kind == Kind::Smash { 4.0 } else { 1.0 });
             }
+            Kind::SealOpens => {
+                for lift in [-90.0, -45.0, 0.0, 45.0] {
+                    let charms = Burst { count: 12, color: CREAM, speed: 190.0, fall: 160.0, ..ROUND };
+                    self.burst(at + vec2(0.0, lift), charms);
+                }
+                self.ring(at, 110.0, RED);
+                self.label(at - vec2(0.0, 50.0), "The seal opens", GOLD, 24.0);
+                self.shake = self.shake.max(4.0);
+            }
+            Kind::Loose => self.burst(at, Burst { count: 6, angle: (-UP, 0.6), ..dust }),
+            Kind::Bolt => {
+                self.burst(at, Burst { count: 18, angle: (UP, 1.3), speed: 300.0, ..metal });
+                self.flash = Color::new(0.85, 0.88, 1.0, self.flash.a.max(0.18));
+                self.shake = self.shake.max(4.0);
+            }
             Kind::Swing
             | Kind::Finisher
             | Kind::Throw
@@ -353,16 +367,16 @@ impl Effects {
         });
     }
 
-    pub fn follow(&mut self, player: &Player, pose: Pose, frame: usize, dt: f32) {
+    pub fn follow(&mut self, player: &Player, pose: (Pose, usize), dt: f32) {
         self.ghost_wait -= dt;
         let fast = player.dash.is_some() || player.special.is_some_and(|t| t > 0.16);
         if fast && self.ghost_wait <= 0.0 {
             self.ghost_wait = 0.028;
             let at = vec2(player.body.x, player.body.y);
-            self.ghosts.push(Ghost { at, pose, frame, facing: player.facing, life: 1.0 });
+            self.ghosts.push(Ghost { at, pose, facing: player.facing, life: 1.0 });
         }
 
-        let neck = vec2(player.body.x - player.facing * 4.0, player.body.y - 47.0 * self.stretch.y);
+        let neck = vec2(player.body.x - player.facing * 3.0, player.body.y - 43.0 * self.stretch.y);
         if self.scarf[0].0.distance(neck) > 90.0 {
             self.scarf = std::array::from_fn(|i| {
                 let at = neck - vec2(player.facing * SCARF_LINK * i as f32, 0.0);

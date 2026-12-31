@@ -4,14 +4,65 @@ use macroquad::prelude::*;
 use stirling_samurai::level::LEVELS;
 use stirling_samurai::world::Breed;
 
-/// One horizontal strip of equally wide frames.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Pose {
+    Idle,
+    Walk,
+    Run,
+    Jump,
+    /// The three cuts of a combo.
+    Cut,
+    Rise,
+    Heavy,
+    Throw,
+    Hurt,
+    Dead,
+    Guard,
+    Dash,
+    Slide,
+    Thrust,
+    Bite,
+    Leap,
+    Howl,
+}
+
+type Rows = &'static [(Pose, usize)];
+
+/// The rows of a warrior's picture and how many frames each has, as `tools/figures.py` draws them.
+const WARRIOR: Rows = &[
+    (Pose::Idle, 6),
+    (Pose::Walk, 8),
+    (Pose::Run, 8),
+    (Pose::Jump, 6),
+    (Pose::Cut, 5),
+    (Pose::Rise, 5),
+    (Pose::Heavy, 6),
+    (Pose::Throw, 3),
+    (Pose::Hurt, 2),
+    (Pose::Dead, 6),
+    (Pose::Guard, 2),
+    (Pose::Dash, 1),
+    (Pose::Slide, 1),
+    (Pose::Thrust, 5),
+];
+const BEAST: Rows = &[
+    (Pose::Idle, 6),
+    (Pose::Walk, 8),
+    (Pose::Run, 6),
+    (Pose::Bite, 5),
+    (Pose::Leap, 2),
+    (Pose::Howl, 3),
+    (Pose::Hurt, 2),
+    (Pose::Dead, 4),
+];
+
+/// One character: a row of equally large frames for each pose, facing right.
 pub struct Sheet {
     texture: Texture2D,
-    pub frames: usize,
-    /// Where the body's centre sits inside a frame, so animations of different widths line up.
-    anchor: f32,
-    /// The wolf strips were mirrored as whole images, so they face left and play right to left.
-    mirrored: bool,
+    size: Vec2,
+    /// Empty space below the feet.
+    foot: f32,
+    rows: Rows,
 }
 
 /// How to draw one frame, with the feet at `at`, in screen pixels.
@@ -26,83 +77,43 @@ pub struct Placing {
 }
 
 impl Sheet {
-    fn new(bytes: &[u8], frames: usize, anchor: f32, mirrored: bool) -> Self {
-        // Some strips have a faint box behind the figure, which would show against dark scenery.
-        let mut image = Image::from_file_with_format(bytes, None).expect("picture");
-        for pixel in image.get_image_data_mut() {
-            if pixel[3] < 60 {
-                *pixel = [0; 4];
-            }
-        }
-        let texture = Texture2D::from_image(&image);
-        texture.set_filter(FilterMode::Nearest);
-        Self { texture, frames, anchor, mirrored }
+    fn new(bytes: &[u8], width: f32, foot: f32, rows: Rows) -> Self {
+        let texture = pixels(bytes);
+        let size = vec2(width, texture.height() / rows.len() as f32);
+        Self { texture, size, foot, rows }
     }
 
-    pub fn looped(&self, time: f32, frame_time: f32) -> usize {
-        (time / frame_time) as usize % self.frames
+    pub fn frames(&self, pose: Pose) -> usize {
+        self.rows.iter().find(|r| r.0 == pose).map_or(1, |r| r.1)
     }
 
-    /// Frame for a one-off animation, `progress` running from 0 to 1.
-    pub fn at(&self, progress: f32) -> usize {
-        ((progress.max(0.0) * self.frames as f32) as usize).min(self.frames - 1)
+    pub fn looped(&self, pose: Pose, time: f32, frame_time: f32) -> (Pose, usize) {
+        (pose, (time / frame_time) as usize % self.frames(pose))
     }
 
-    pub fn draw(&self, frame: usize, p: Placing) {
-        let width = (self.texture.width() / self.frames as f32).floor();
-        let height = self.texture.height();
-        let index = if self.mirrored { self.frames - 1 - frame } else { frame };
-        let flip = (p.facing < 0.0) != self.mirrored;
-        let anchor = if flip { width - self.anchor } else { self.anchor };
+    /// Frame of a one-off animation, `progress` running from 0 to 1.
+    pub fn at(&self, pose: Pose, progress: f32) -> (Pose, usize) {
+        let frames = self.frames(pose);
+        (pose, ((progress.max(0.0) * frames as f32) as usize).min(frames - 1))
+    }
+
+    pub fn draw(&self, (pose, frame): (Pose, usize), p: Placing) {
+        let row = self.rows.iter().position(|r| r.0 == pose).unwrap_or(0);
+        let corner = p.at - vec2(self.size.x / 2.0, self.size.y - self.foot) * p.scale;
         let params = DrawTextureParams {
-            dest_size: Some(vec2(width, height) * p.scale),
-            source: Some(Rect::new(index as f32 * width, 0.0, width, height)),
-            flip_x: flip,
+            dest_size: Some(self.size * p.scale),
+            source: Some(Rect::new(
+                frame as f32 * self.size.x,
+                row as f32 * self.size.y,
+                self.size.x,
+                self.size.y,
+            )),
+            flip_x: p.facing < 0.0,
             rotation: p.angle,
-            pivot: Some(p.at - vec2(0.0, height * 0.45 * p.scale.y)),
+            pivot: Some(p.at - vec2(0.0, 28.0 * p.scale.y)),
             ..Default::default()
         };
-        let corner = p.at - vec2(anchor, height) * p.scale;
         draw_texture_ex(&self.texture, corner.x, corner.y, p.tint, params);
-    }
-}
-
-/// The animations of one kind of character. Wolves have no jump or guard of their own.
-pub struct Kit {
-    pub idle: Sheet,
-    pub walk: Sheet,
-    pub run: Sheet,
-    pub jump: Sheet,
-    pub attack: Sheet,
-    pub hurt: Sheet,
-    pub dead: Sheet,
-    pub guard: Sheet,
-}
-
-#[derive(Clone, Copy, PartialEq)]
-pub enum Pose {
-    Idle,
-    Walk,
-    Run,
-    Jump,
-    Attack,
-    Hurt,
-    Dead,
-    Guard,
-}
-
-impl Kit {
-    pub fn sheet(&self, pose: Pose) -> &Sheet {
-        match pose {
-            Pose::Idle => &self.idle,
-            Pose::Walk => &self.walk,
-            Pose::Run => &self.run,
-            Pose::Jump => &self.jump,
-            Pose::Attack => &self.attack,
-            Pose::Hurt => &self.hurt,
-            Pose::Dead => &self.dead,
-            Pose::Guard => &self.guard,
-        }
     }
 }
 
@@ -132,17 +143,23 @@ pub struct Props {
     pub rock: Texture2D,
     pub coin: Texture2D,
     pub heart: Texture2D,
+    pub seal: Texture2D,
+    pub stalactite: Texture2D,
+    pub rod: Texture2D,
 }
 
 pub struct Assets {
-    pub samurai: Kit,
-    ronin: Kit,
-    thrower: Kit,
-    shogun: Kit,
-    wolf: Kit,
-    red_wolf: Kit,
+    pub samurai: Sheet,
+    ronin: Sheet,
+    thrower: Sheet,
+    spearman: Sheet,
+    captain: Sheet,
+    shogun: Sheet,
+    wolf: Sheet,
+    red_wolf: Sheet,
+    okami: Sheet,
+    crow: Sheet,
     pub fire: Sheet,
-    pub birds: Sheet,
     pub tiles: Texture2D,
     pub props: Props,
     /// Back to front for each level.
@@ -202,91 +219,39 @@ fn material(fragment: &str, target: BlendFactor) -> Material {
     load_material(ShaderSource::Glsl { vertex: VERTEX, fragment }, params).expect("shader")
 }
 
-/// Files shared with the Java version, from the top of the repository.
-macro_rules! shared {
-    ($path:expr) => {
-        include_bytes!(concat!("../../../", $path))
-    };
-}
-
 macro_rules! art {
-    ($path:expr) => {
+    ($path:literal) => {
         include_bytes!(concat!("../../art/", $path, ".png"))
     };
 }
 
-/// The samurai strips all have the same layout, whichever outfit they show.
-macro_rules! warrior {
-    ($load:ident, $idle:expr, $walk:expr, $run:expr, $jump:expr, $attack:expr, $hurt:expr, $dead:expr, $guard:expr) => {
-        Kit {
-            idle: Sheet::new($load!($idle), 6, 34.0, false),
-            walk: Sheet::new($load!($walk), 9, 34.0, false),
-            run: Sheet::new($load!($run), 8, 29.0, false),
-            jump: Sheet::new($load!($jump), 9, 25.0, false),
-            attack: Sheet::new($load!($attack), 4, 32.0, false),
-            hurt: Sheet::new($load!($hurt), 3, 34.0, false),
-            dead: Sheet::new($load!($dead), 6, 26.0, false),
-            guard: Sheet::new($load!($guard), 2, 21.0, false),
-        }
+macro_rules! layers {
+    ($($path:literal at $speed:literal),*) => {
+        vec![$(Layer { texture: pixels(art!($path)), speed: $speed, drift: 0.0 }),*]
     };
-}
-
-macro_rules! outfit {
-    ($who:literal) => {
-        warrior!(
-            art,
-            concat!($who, "_idle"),
-            concat!($who, "_walk"),
-            concat!($who, "_run"),
-            concat!($who, "_jump"),
-            concat!($who, "_attack"),
-            concat!($who, "_hurt"),
-            concat!($who, "_dead"),
-            concat!($who, "_protection")
-        )
-    };
-}
-
-macro_rules! beast {
-    ($who:literal, $walk:literal, $walk_frames:literal, $walk_anchor:literal, $attack_frames:literal) => {
-        Kit {
-            idle: Sheet::new(shared!(concat!("Enemy/", $who, "_Idle.png")), 8, 42.0, true),
-            walk: Sheet::new(shared!(concat!("Enemy/", $walk)), $walk_frames, $walk_anchor, true),
-            run: Sheet::new(shared!("Enemy/R_Run.png"), 9, 56.0, true),
-            jump: Sheet::new(shared!("Enemy/R_Run.png"), 9, 56.0, true),
-            attack: Sheet::new(shared!(concat!("Enemy/", $who, "_Attack.png")), $attack_frames, 54.0, true),
-            hurt: Sheet::new(shared!(concat!("Enemy/", $who, "_Hurt.png")), 2, 41.0, true),
-            dead: Sheet::new(shared!(concat!("Enemy/", $who, "_Dead.png")), 2, 47.0, true),
-            guard: Sheet::new(shared!(concat!("Enemy/", $who, "_Idle.png")), 8, 42.0, true),
-        }
-    };
-}
-
-fn layer(bytes: &[u8], speed: f32) -> Layer {
-    Layer { texture: pixels(bytes), speed, drift: 0.0 }
 }
 
 impl Assets {
     pub fn load() -> Self {
+        // Clouds move by themselves.
+        let mut temple = layers!["bg_temple_0" at 0.02, "bg_temple_1" at 0.06, "bg_temple_2" at 0.2, "bg_temple_3" at 0.45];
+        (temple[1].drift, temple[3].drift) = (3.0, 7.0);
+        let mut storm =
+            layers!["bg_storm_0" at 0.02, "bg_storm_1" at 0.06, "bg_storm_2" at 0.22, "bg_storm_3" at 0.45];
+        storm[1].drift = 14.0;
         Self {
-            samurai: warrior!(
-                shared,
-                "images/Idle.png",
-                "images/Walk.png",
-                "images/Run.png",
-                "images/Jump.png",
-                "images/Attack.png",
-                "images/Hurt.png",
-                "images/Dead.png",
-                "images/Protection.png"
-            ),
-            ronin: outfit!("ronin"),
-            thrower: outfit!("thrower"),
-            shogun: outfit!("shogun"),
-            wolf: beast!("W", "W_Walk.png", 11, 48.0, 6),
-            red_wolf: beast!("R", "R_Run.png", 9, 56.0, 5),
-            fire: Sheet::new(shared!("images/fire1.png"), 8, 16.0, false),
-            birds: Sheet::new(shared!("images/birds.png"), 4, 25.0, false),
+            samurai: Sheet::new(art!("samurai"), 128.0, 6.0, WARRIOR),
+            ronin: Sheet::new(art!("ronin"), 128.0, 6.0, WARRIOR),
+            thrower: Sheet::new(art!("thrower"), 128.0, 6.0, WARRIOR),
+            spearman: Sheet::new(art!("spearman"), 128.0, 6.0, WARRIOR),
+            captain: Sheet::new(art!("captain"), 200.0, 6.0, WARRIOR),
+            shogun: Sheet::new(art!("shogun"), 192.0, 6.0, WARRIOR),
+            wolf: Sheet::new(art!("wolf"), 104.0, 6.0, BEAST),
+            red_wolf: Sheet::new(art!("red_wolf"), 112.0, 6.0, BEAST),
+            okami: Sheet::new(art!("okami"), 208.0, 6.0, BEAST),
+            // Drawn around its middle, which is 10 pixels above its feet.
+            crow: Sheet::new(art!("crow"), 56.0, 14.0, &[(Pose::Idle, 6)]),
+            fire: Sheet::new(art!("fire"), 32.0, 0.0, &[(Pose::Idle, 8)]),
             tiles: pixels(art!("tiles")),
             props: Props {
                 gate: pixels(art!("gate")),
@@ -303,39 +268,23 @@ impl Assets {
                 launcher: pixels(art!("launcher")),
                 sun: pixels(art!("sun")),
                 moon: pixels(art!("moon")),
-                rock: pixels(shared!("images/rock.png")),
-                coin: pixels(shared!("images/g_coins1.png")),
-                heart: pixels(shared!("images/heart.png")),
+                rock: pixels(art!("rock")),
+                coin: pixels(art!("coin")),
+                heart: pixels(art!("heart")),
+                seal: pixels(art!("seal")),
+                stalactite: pixels(art!("stalactite")),
+                rod: pixels(art!("rod")),
             },
             scenery: [
-                vec![layer(shared!("Background/1.png"), 0.1), layer(shared!("Background/2.png"), 0.35)],
-                vec![
-                    Layer { drift: 3.0, ..layer(shared!("Background/far2.png"), 0.05) },
-                    Layer { drift: 6.0, ..layer(shared!("Background/middle2.png"), 0.2) },
-                    layer(shared!("Background/near3.png"), 0.4),
-                ],
-                vec![
-                    layer(art!("bg_night_0"), 0.02),
-                    layer(art!("bg_night_1"), 0.12),
-                    layer(art!("bg_night_2"), 0.3),
-                    layer(art!("bg_night_3"), 0.55),
-                ],
-                vec![
-                    layer(art!("bg_snow_0"), 0.02),
-                    layer(art!("bg_snow_1"), 0.1),
-                    layer(art!("bg_snow_2"), 0.25),
-                    layer(art!("bg_snow_3"), 0.5),
-                ],
-                vec![
-                    layer(art!("bg_castle_0"), 0.02),
-                    layer(art!("bg_castle_1"), 0.12),
-                    layer(art!("bg_castle_2"), 0.35),
-                ],
-                vec![
-                    layer(art!("bg_title_0"), 0.02),
-                    layer(art!("bg_title_1"), 0.12),
-                    layer(art!("bg_title_2"), 0.35),
-                ],
+                layers!["bg_forest_0" at 0.02, "bg_forest_1" at 0.1, "bg_forest_2" at 0.28, "bg_forest_3" at 0.5],
+                temple,
+                layers!["bg_night_0" at 0.02, "bg_night_1" at 0.12, "bg_night_2" at 0.3, "bg_night_3" at 0.55],
+                layers!["bg_snow_0" at 0.02, "bg_snow_1" at 0.1, "bg_snow_2" at 0.25, "bg_snow_3" at 0.5],
+                layers!["bg_cave_0" at 0.02, "bg_cave_1" at 0.15, "bg_cave_2" at 0.4],
+                layers!["bg_harbour_0" at 0.02, "bg_harbour_1" at 0.08, "bg_harbour_2" at 0.3],
+                layers!["bg_castle_0" at 0.02, "bg_castle_1" at 0.12, "bg_castle_2" at 0.35],
+                storm,
+                layers!["bg_title_0" at 0.02, "bg_title_1" at 0.12, "bg_title_2" at 0.35],
             ],
             glow: gradient(|far| (1.0 - far).max(0.0).powi(2), WHITE),
             vignette: gradient(|far| ((far - 0.55) * 0.9).max(0.0), WHITE),
@@ -346,14 +295,17 @@ impl Assets {
         }
     }
 
-    pub fn kit(&self, breed: Breed) -> &Kit {
+    pub fn sheet(&self, breed: Breed) -> &Sheet {
         match breed {
-            Breed::Wolf | Breed::Alpha => &self.wolf,
+            Breed::Wolf => &self.wolf,
             Breed::RedWolf => &self.red_wolf,
             Breed::Ronin => &self.ronin,
             Breed::Thrower => &self.thrower,
-            // Crows have a strip of their own.
-            Breed::Crow | Breed::Shogun => &self.shogun,
+            Breed::Crow => &self.crow,
+            Breed::Spearman => &self.spearman,
+            Breed::Alpha => &self.okami,
+            Breed::Captain => &self.captain,
+            Breed::Shogun => &self.shogun,
         }
     }
 }
