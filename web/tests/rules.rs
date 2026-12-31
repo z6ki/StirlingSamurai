@@ -1,228 +1,159 @@
-use stirling_samurai::level::{Level, TILE};
+use stirling_samurai::level::TILE;
 use stirling_samurai::world::*;
 
 fn seconds(world: &mut World, time: f32, input: Input) -> Vec<Kind> {
-    for _ in 0..(time / STEP) as usize {
-        world.step(input);
+    world.step(input);
+    for _ in 1..(time / STEP) as usize {
+        world.step(input.held());
     }
     world.events.drain(..).map(|e| e.kind).collect()
 }
 
-/// A level with only the player in it.
 fn quiet() -> World {
-    let mut world = World::new(1, MAX_HEALTH);
-    world.wolves.clear();
-    world.rock.body.x = 5000.0;
+    let mut world = World::new(1, Difficulty::Samurai);
+    world.foes.clear();
     world
 }
 
-/// One wolf next to the player, who faces it.
-fn duel() -> World {
-    let mut world = World::new(1, MAX_HEALTH);
-    world.wolves.truncate(1);
-    world.wolves[0].body.x = 145.0;
-    world.rock.body.x = 5000.0;
+/// One enemy just in front of the player, who faces it.
+fn duel(breed: Breed) -> World {
+    let mut world = quiet();
+    let (x, y) = (world.player.body.x + 44.0, world.player.body.y);
+    let mut foe = Foe::at_tile(breed, 0, 0);
+    (foe.body.x, foe.body.y) = (x, y);
+    foe.mood = Mood::Chase;
+    world.foes.push(foe);
     world
+}
+
+fn attack() -> Input {
+    Input { attack_pressed: true, ..Input::default() }
 }
 
 #[test]
-fn standing_jump_leaves_the_ground_and_lands_quickly() {
-    let mut world = quiet();
-    let ground = world.player.body.y;
-    let jump = Input {
-        jump: true,
-        ..Input::default()
-    };
-    world.step(Input {
-        jump_pressed: true,
-        ..jump
-    });
-    let (mut top, mut air) = (ground, 0.0);
-    while !world.player.body.grounded {
-        world.step(jump);
-        top = top.min(world.player.body.y);
-        air += STEP;
-        assert!(air < 2.0, "never landed");
+fn jumps_rise_and_land_quickly_and_a_second_jump_goes_higher() {
+    let mut heights = Vec::new();
+    for double in [false, true] {
+        let mut world = quiet();
+        let ground = world.player.body.y;
+        let hold = Input { jump: true, ..Input::default() };
+        world.step(Input { jump_pressed: true, ..hold });
+        let (mut top, mut air) = (ground, 0.0);
+        while !world.player.body.grounded {
+            let again = double && (0.35..0.36).contains(&air);
+            world.step(Input { jump_pressed: again, ..hold });
+            top = top.min(world.player.body.y);
+            air += STEP;
+            assert!(air < 2.0, "never landed");
+        }
+        assert_eq!(world.player.body.y, ground);
+        heights.push((ground - top) / TILE);
     }
-    assert!(ground - top > 3.0 * TILE, "rose only {}", ground - top);
-    assert!(air < 0.85, "floated for {air}");
-    assert_eq!(world.player.body.y, ground);
+    assert!(heights[0] > 3.3 && heights[1] > heights[0] + 2.0, "{heights:?} tiles");
 }
 
 #[test]
 fn player_cannot_leave_the_map_on_the_left() {
     let mut world = quiet();
-    seconds(
-        &mut world,
-        5.0,
-        Input {
-            left: true,
-            ..Input::default()
-        },
-    );
+    seconds(&mut world, 5.0, Input { left: true, ..Input::default() });
     assert!(world.player.body.x >= 0.0);
     assert_eq!(world.player.facing, -1.0);
 }
 
 #[test]
-fn block_stops_wolf_attacks_only_from_the_front() {
-    let block = Input {
-        block: true,
-        ..Input::default()
-    };
-    let mut world = duel();
-    let events = seconds(&mut world, 4.0, block);
-    assert!(events.contains(&Kind::Blocked));
-    assert_eq!(world.player.health, MAX_HEALTH);
+fn holding_block_stops_a_claw_only_from_the_front() {
+    let block = Input { block: true, ..Input::default() };
+    let mut world = duel(Breed::Wolf);
+    let events = seconds(&mut world, 3.0, block);
+    assert!(events.contains(&Kind::Blocked), "{events:?}");
+    assert_eq!(world.player.health, 7);
 
-    let mut world = duel();
+    let mut world = duel(Breed::Wolf);
     world.player.facing = -1.0;
-    seconds(&mut world, 1.0, block);
-    assert_eq!(world.player.health, MAX_HEALTH - 1);
+    seconds(&mut world, 1.5, block);
+    assert_eq!(world.player.health, 6);
 }
 
 #[test]
-fn three_swings_kill_a_wolf_and_it_is_removed() {
-    let mut world = duel();
-    let mut hits = Vec::new();
-    for _ in 0..12 {
-        world.step(Input {
-            attack_pressed: true,
-            ..Input::default()
-        });
-        hits.extend(seconds(&mut world, 0.4, Input::default()));
-        if world.wolves_slain == 1 {
-            break;
-        }
-        world.wolves[0].body.x = world.player.body.x + 45.0;
+fn a_well_timed_block_parries_and_leaves_the_enemy_open() {
+    let mut world = duel(Breed::Wolf);
+    while !matches!(world.foes[0].mood, Mood::Windup(_)) {
+        world.step(Input::default());
     }
-    assert_eq!(hits.iter().filter(|k| **k == Kind::WolfHit).count(), 2);
-    assert_eq!(world.wolves_slain, 1);
-    seconds(&mut world, WOLF_CORPSE + 0.5, Input::default());
-    assert!(world.wolves.is_empty());
+    seconds(&mut world, 0.35, Input::default());
+    let events = seconds(&mut world, 0.2, Input { block: true, ..Input::default() });
+    assert!(events.contains(&Kind::Parry), "{events:?}");
+    assert_eq!(world.foes[0].mood, Mood::Stunned);
+    // Double damage while reeling: two light hits finish a three-health wolf.
+    seconds(&mut world, 0.4, attack());
+    seconds(&mut world, 0.4, attack());
+    assert_eq!(world.slain, 1);
 }
 
 #[test]
-fn wolves_chase_in_both_directions() {
-    for (start, sign) in [(300.0, -1.0), (700.0, 1.0)] {
-        let mut world = duel();
-        world.player.body.x = 500.0 + sign * 60.0;
-        world.wolves[0].body.x = start + 100.0;
-        world.player.body.x = world.wolves[0].body.x + sign * 200.0;
-        let before = (world.player.body.x - world.wolves[0].body.x).abs();
-        seconds(&mut world, 1.0, Input::default());
-        assert!((world.player.body.x - world.wolves[0].body.x).abs() < before - 40.0);
+fn heavy_attacks_go_through_a_block_but_not_a_dash() {
+    let block = Input { block: true, ..Input::default() };
+    for (dash, health) in [(false, 5), (true, 7)] {
+        let mut world = duel(Breed::Shogun);
+        world.foes[0].mood = Mood::Windup(Attack::Rush);
+        world.foes[0].t = 0.0;
+        seconds(&mut world, 0.58, block);
+        let input = Input { dash_pressed: dash, right: dash, block: !dash, ..Input::default() };
+        seconds(&mut world, 0.3, input);
+        assert_eq!(world.player.health, health);
     }
 }
 
 #[test]
-fn rock_and_fire_hurt_once_then_give_time_to_recover() {
-    let mut world = quiet();
-    world.rock.body.x = 140.0;
-    seconds(&mut world, 1.0, Input::default());
-    assert_eq!(world.player.health, MAX_HEALTH - 2);
-
-    let mut world = quiet();
-    world.player.body.x = 26.0 * TILE;
-    seconds(&mut world, 0.5, Input::default());
-    assert_eq!(world.player.health, MAX_HEALTH - 1);
+fn a_combo_kills_a_wolf_and_the_body_is_cleared() {
+    let mut world = duel(Breed::Wolf);
+    let mut events = Vec::new();
+    for _ in 0..3 {
+        events.extend(seconds(&mut world, 0.3, attack()));
+    }
+    assert!(events.contains(&Kind::Finisher) && events.contains(&Kind::Slain), "{events:?}");
+    seconds(&mut world, CORPSE + 0.5, Input::default());
+    assert!(world.foes.is_empty());
 }
 
 #[test]
-fn player_dies_at_zero_health() {
+fn falling_in_a_pit_costs_one_heart_and_returns_to_firm_ground() {
     let mut world = quiet();
-    world.player.health = 1;
-    world.rock.body.x = 140.0;
-    let events = seconds(
-        &mut world,
-        1.0,
-        Input {
-            right: true,
-            ..Input::default()
-        },
-    );
-    assert!(events.contains(&Kind::Dead));
-    assert!(world.player.dead.is_some());
+    let pit = (70..100).find(|&c| (13..16).all(|r| !world.level.is_floor(c, r))).expect("pit");
+    let edge = pit as f32 * TILE;
+    world.player.body.x = edge - 70.0;
+    seconds(&mut world, 0.3, Input::default());
+    let events = seconds(&mut world, 1.2, Input { right: true, ..Input::default() });
+    assert!(events.contains(&Kind::Fell));
+    assert_eq!(world.player.health, 6);
+    assert!(world.player.body.x < edge);
+}
+
+#[test]
+fn defeat_returns_to_the_last_shrine_with_full_health() {
+    let mut world = World::new(1, Difficulty::Samurai);
+    let (x, y, _) = world.shrines[0];
+    (world.player.body.x, world.player.body.y) = (x + 16.0, y + TILE);
+    seconds(&mut world, 0.1, Input::default());
+    assert!(world.shrines[0].2);
+    world.player.health = 0;
+    world.player.dead = Some(DEATH_TIME);
+    world.revive();
+    assert_eq!((world.player.body.x, world.player.health), (x + 16.0, 7));
+    assert!(world.player.alive());
+}
+
+#[test]
+fn the_gate_stays_shut_until_the_boss_falls() {
+    let mut world = World::new(3, Difficulty::Samurai);
+    world.foes.retain(|f| f.breed.is_boss());
+    let gate = world.gate;
+    (world.player.body.x, world.player.body.y) = (gate.0 + 16.0, gate.1 + TILE);
+    seconds(&mut world, 0.2, Input::default());
     assert!(!world.finished);
-}
-
-/// Plays like a careful person would: run right, jump hazards, fight what is in reach.
-fn play(number: usize) -> World {
-    let mut world = World::new(number, MAX_HEALTH);
-    let mut held = 0.0;
-    while !world.finished {
-        assert!(
-            world.time < 120.0,
-            "level {number} stuck at x={}",
-            world.player.body.x
-        );
-        assert!(
-            world.player.dead.is_none(),
-            "level {number} died at x={}",
-            world.player.body.x
-        );
-        let b = world.player.body;
-        let ahead = ((b.x + 38.0) / TILE) as i32;
-        let row = ((b.y - 1.0) / TILE) as i32;
-        let danger = world.level.tile(ahead, row) == 'f' || world.level.is_wall(ahead, row);
-        let rock = world.rock.body.x - b.x;
-        let wolf = world
-            .wolves
-            .iter()
-            .filter(|w| !matches!(w.mood, Mood::Dead(_)))
-            .map(|w| w.body.x - b.x)
-            .find(|d| d.abs() < 75.0);
-        let leap = b.grounded && (danger || (0.0..75.0).contains(&rock));
-        held = if leap { 0.4 } else { held - STEP };
-        let behind = wolf.is_some_and(|d| d < 0.0);
-        world.step(Input {
-            right: !behind,
-            left: behind,
-            jump: held > 0.0,
-            jump_pressed: leap,
-            attack_pressed: wolf.is_some(),
-            block: false,
-        });
-    }
-    world
-}
-
-#[test]
-fn both_levels_can_be_finished() {
-    for number in 1..=LEVELS {
-        let world = play(number);
-        println!(
-            "level {number}: {:.1}s hp {} coins {} wolves {}",
-            world.time, world.player.health, world.coins_taken, world.wolves_slain
-        );
-    }
-}
-
-#[test]
-fn every_coin_and_heart_is_reachable() {
-    for number in 1..=LEVELS {
-        let level = Level::load(number);
-        for (x, y) in level.find('g').into_iter().chain(level.find('h')) {
-            let (col, row) = ((x / TILE) as i32, (y / TILE) as i32);
-            assert!(
-                level.is_ground(col, row + 1),
-                "level {number}: pickup at {col},{row} floats"
-            );
-            assert!(
-                (level.rows - 1) - (row + 1) <= 3,
-                "level {number}: {col},{row} is too high"
-            );
-        }
-    }
-}
-
-#[test]
-fn wolf_on_a_platform_comes_down_to_the_player() {
-    let mut world = duel();
-    world.player.body.x = 14.6 * TILE;
-    world.wolves[0].body.x = 13.5 * TILE;
-    world.wolves[0].body.y = 10.0 * TILE;
-    let floor = world.player.body.y;
-    seconds(&mut world, 3.0, Input::default());
-    assert_eq!(world.wolves[0].body.y, floor);
+    world.boss_down = true;
+    world.arena = None;
+    world.player.body.x = gate.0 + 16.0;
+    seconds(&mut world, 0.2, Input::default());
+    assert!(world.finished);
 }

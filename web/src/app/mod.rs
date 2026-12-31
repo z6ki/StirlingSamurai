@@ -1,161 +1,442 @@
 mod assets;
+mod audio;
+mod cast;
 mod controls;
 mod effects;
+mod hud;
+mod menus;
+mod save;
+mod stage;
 mod view;
 
 use assets::Assets;
-use controls::Controls;
+use audio::Audio;
+use controls::{Controls, Device};
 use effects::Effects;
 use macroquad::prelude::*;
-use stirling_samurai::world::{Input, Kind, World, LEVELS, MAX_HEALTH, STEP};
-use view::View;
+use menus::{PauseChoice, TitleChoice};
+use save::Save;
+use stirling_samurai::level::LEVELS;
+use stirling_samurai::synth::{Cue, Track};
+use stirling_samurai::world::{Difficulty, Input, Kind, World, DEATH_TIME, STEP};
+use view::{fade, picture_size, View, INK};
 
 extern "C" {
-    fn best_score_load() -> u32;
-    fn best_score_save(score: u32);
     fn page_hidden() -> u32;
     fn game_ready();
     fn touch_screen() -> u32;
 }
 
+#[cfg(feature = "replay")]
+extern "C" {
+    /// Buttons for one step of a recorded run, or -1 to play by hand.
+    fn replay_input(step: u32) -> i32;
+}
+
 pub fn window() -> Conf {
-    Conf {
-        window_title: "Stirling Samurai".into(),
-        high_dpi: true,
-        ..Default::default()
-    }
+    Conf { window_title: "Stirling Samurai".into(), high_dpi: true, ..Default::default() }
 }
 
 #[derive(Clone, Copy, PartialEq)]
-pub enum Screen {
+enum Screen {
     Title,
+    Difficulty,
+    Levels,
+    Settings,
+    Help,
+    /// The level's name, while its music is made.
+    Card,
     Playing,
     Paused,
-    GameOver,
+    Defeat,
+    Result,
     Victory,
 }
 
 pub struct Game {
-    pub screen: Screen,
-    pub world: World,
-    pub effects: Effects,
-    /// Score from finished levels.
-    pub banked: u32,
-    pub coins: u32,
-    pub best: u32,
-    pub new_best: bool,
-    /// Seconds since the current screen or level began, for fades and banners.
-    pub since: f32,
+    screen: Screen,
+    /// Where settings and help return to.
+    back: Screen,
+    world: World,
+    effects: Effects,
+    save: Save,
+    /// Highlighted menu row.
+    cursor: usize,
+    /// Browsers allow sound only after the first key or tap, so the title waits for one.
+    woken: bool,
+    new_best: bool,
+    /// Seconds since the current screen began.
+    since: f32,
     /// Counts up once the level is finished, while the picture fades out.
-    pub leaving: Option<f32>,
-    freeze: f32,
+    leaving: Option<f32>,
+    /// Boss health a moment ago, for the pale part of the bar.
+    boss_trail: f32,
+    boss_banner: f32,
+    touch: bool,
+    /// Middle of the picture in the level.
+    eye: Vec2,
+    /// Height the picture settles on, so that jumping does not swing it up and down.
+    footing: f32,
     spare: f32,
+    waiting: Input,
+    #[cfg(feature = "replay")]
+    steps: u32,
 }
 
-pub const FADE: f32 = 0.6;
-const DEATH_PAUSE: f32 = 2.6;
+const FADE: f32 = 0.6;
+
+/// Minutes and seconds.
+pub fn clock(seconds: f32) -> String {
+    format!("{}:{:04.1}", (seconds / 60.0) as u32, (seconds % 60.0 * 10.0).floor() / 10.0)
+}
 
 impl Game {
     fn new() -> Self {
         Self {
             screen: Screen::Title,
-            world: World::new(1, MAX_HEALTH),
+            back: Screen::Title,
+            world: World::new(1, Difficulty::Samurai),
             effects: Effects::default(),
-            banked: 0,
-            coins: 0,
-            best: unsafe { best_score_load() },
+            save: Save::load(),
+            cursor: 0,
+            woken: false,
             new_best: false,
             since: 0.0,
             leaving: None,
-            freeze: 0.0,
+            boss_trail: 0.0,
+            boss_banner: 0.0,
+            touch: false,
+            eye: Vec2::ZERO,
+            footing: 0.0,
             spare: 0.0,
+            waiting: Input::default(),
+            #[cfg(feature = "replay")]
+            steps: 0,
         }
-    }
-
-    pub fn score(&self) -> u32 {
-        self.banked + self.world.score()
     }
 
     fn show(&mut self, screen: Screen) {
         self.screen = screen;
         self.since = 0.0;
+        self.cursor = 0;
     }
 
     fn start_level(&mut self, number: usize) {
-        self.world = World::new(number, MAX_HEALTH);
+        self.world = World::new(number, self.save.difficulty);
+        self.reset_view();
+        self.show(Screen::Card);
+        #[cfg(feature = "replay")]
+        {
+            self.steps = 0;
+        }
+    }
+
+    fn reset_view(&mut self) {
         self.effects = Effects::default();
         self.leaving = None;
-        self.show(Screen::Playing);
+        self.boss_banner = 0.0;
+        self.spare = 0.0;
+        self.footing = self.world.player.body.y;
+        self.eye = self.target();
     }
 
-    fn start_game(&mut self) {
-        self.banked = 0;
-        self.coins = 0;
-        self.new_best = false;
-        self.start_level(1);
+    /// Looks a little ahead of the player, and stays inside a boss arena.
+    fn target(&self) -> Vec2 {
+        let (world, size) = (&self.world, picture_size());
+        let p = &world.player;
+        let ahead = p.facing * 40.0 + p.body.vx * 0.3;
+        let (left, right) = match world.arena.filter(|(a, z)| world.boss_awake && z - a > size.x) {
+            Some(arena) => arena,
+            None => (0.0, world.level.width()),
+        };
+        let half = size / 2.0;
+        vec2(
+            (p.body.x + ahead).clamp(left + half.x, (right - half.x).max(left + half.x)),
+            (self.footing - size.y * 0.27).clamp(half.y, (world.level.height() - half.y).max(half.y)),
+        )
     }
 
-    fn update(&mut self, input: Input, dt: f32, assets: &mut Assets) {
-        self.effects.update(dt);
+    fn input(&mut self, input: Input) -> Input {
+        #[cfg(feature = "replay")]
+        {
+            let bits = unsafe { replay_input(self.steps) };
+            self.steps += 1;
+            if bits >= 0 {
+                let on = |i: i32| bits >> i & 1 != 0;
+                return Input {
+                    left: on(0),
+                    right: on(1),
+                    jump: on(2),
+                    block: on(3),
+                    jump_pressed: on(4),
+                    attack_pressed: on(5),
+                    throw_pressed: on(6),
+                    dash_pressed: on(7),
+                    special_pressed: on(8),
+                };
+            }
+        }
+        input
+    }
+
+    fn play(&mut self, mut input: Input, dt: f32, audio: &mut Audio) {
+        let pace = self.effects.pace(dt);
+        self.effects.update(dt * pace.max(0.25));
+        self.boss_banner = (self.boss_banner - dt).max(0.0);
         if let Some(t) = &mut self.leaving {
             *t += dt;
             if *t > FADE {
-                self.finish_level();
+                self.finish_level(audio);
             }
-            return;
-        }
-        if self.freeze > 0.0 {
-            self.freeze -= dt;
             return;
         }
 
-        self.spare += dt;
-        let mut input = input;
+        self.spare += dt * pace;
+        // A press during a hit stop still counts when the game moves on.
+        let waiting = std::mem::take(&mut self.waiting);
+        input = input.with_presses(waiting);
+        if self.spare < STEP {
+            self.waiting = input;
+        }
         while self.spare >= STEP {
             self.spare -= STEP;
-            self.world.step(input);
-            input.jump_pressed = false;
-            input.attack_pressed = false;
+            let step = self.input(input);
+            self.world.step(step);
+            input = input.held();
         }
-        for event in std::mem::take(&mut self.world.events) {
-            assets.play(event.kind);
-            self.effects.show(event);
-            match event.kind {
-                Kind::WolfHit | Kind::Blocked => self.freeze = 0.05,
-                Kind::WolfDead | Kind::Hurt => self.freeze = 0.08,
-                _ => {}
-            }
+        self.show_events(audio);
+
+        let (pose, frame) = cast::player_pose(&self.world, self.world.time, &self.world.player);
+        if pace > 0.0 {
+            self.effects.follow(&self.world.player, pose, frame, dt * pace);
+            self.effects.smoulder(&self.world, dt * pace);
         }
+        let body = &self.world.player.body;
+        self.footing = if body.grounded || body.wall != 0.0 {
+            body.y
+        } else {
+            self.footing.clamp(body.y, body.y + picture_size().y * 0.42)
+        };
+        let target = self.target();
+        let speed = vec2(5.0, if self.world.player.body.vy > 400.0 { 12.0 } else { 6.0 });
+        self.eye += (target - self.eye) * (speed * dt).min(Vec2::ONE);
+        if let Some(boss) = self.world.boss() {
+            let health = boss.health as f32;
+            self.boss_trail += (health - self.boss_trail) * (dt * 2.5).min(1.0);
+        }
+
         if self.world.finished {
             self.leaving = Some(0.0);
-        } else if self.world.player.dead.is_some_and(|t| t > DEATH_PAUSE) {
-            self.show(Screen::GameOver);
+            audio.music(None);
+        } else if self.world.player.dead.is_some_and(|t| t > DEATH_TIME) {
+            audio.music(None);
+            audio.cue(Cue::Defeat, 0.8);
+            self.show(Screen::Defeat);
         }
     }
 
-    fn finish_level(&mut self) {
-        self.banked += self.world.score() + self.world.player.health as u32 * 100;
-        self.coins += self.world.coins_taken;
-        if self.world.number < LEVELS {
-            self.start_level(self.world.number + 1);
-            return;
+    fn show_events(&mut self, audio: &mut Audio) {
+        let (x, half) = (self.world.player.body.x, picture_size().x / 2.0);
+        for event in std::mem::take(&mut self.world.events) {
+            let far = ((event.x - x).abs() - half) / 250.0;
+            if far < 1.0 {
+                audio.play(event.kind, far.max(0.0));
+                self.effects.show(event);
+            }
+            match event.kind {
+                Kind::BossWakes => {
+                    self.boss_banner = 2.6;
+                    self.boss_trail = 0.0;
+                    audio.music(Some(Track::Boss));
+                }
+                Kind::BossDown => audio.music(Some(Track::for_level(self.world.number))),
+                _ => {}
+            }
         }
-        self.world.coins_taken = 0;
-        self.world.wolves_slain = 0;
-        self.new_best = self.banked > self.best;
-        if self.new_best {
-            self.best = self.banked;
-            unsafe { best_score_save(self.best) };
+        for (x, y, amount) in std::mem::take(&mut self.world.numbers) {
+            self.effects.damage(x, y, amount);
         }
+    }
+
+    fn finish_level(&mut self, audio: &mut Audio) {
+        self.new_best = self.save.finish(&self.world);
+        audio.cue(Cue::Victory, 0.8);
         self.leaving = None;
-        self.show(Screen::Victory);
+        self.show(Screen::Result);
+    }
+
+    fn leave(&mut self, audio: &mut Audio) {
+        audio.prepare(&[Track::Title]);
+        audio.music(Some(Track::Title));
+        self.show(Screen::Title);
+    }
+}
+
+/// One frame of whichever screen is showing.
+fn frame(game: &mut Game, assets: &Assets, controls: &Controls, audio: &mut Audio, dt: f32) {
+    let before = (game.screen, game.cursor, game.save.music, game.save.effects);
+    let in_level = matches!(game.screen, Screen::Playing | Screen::Paused | Screen::Defeat | Screen::Result);
+    if game.screen == Screen::Playing {
+        if (controls.pause || unsafe { page_hidden() } != 0) && game.leaving.is_none() {
+            game.show(Screen::Paused);
+        } else {
+            game.play(controls.input, dt, audio);
+        }
+    }
+
+    let shake =
+        if game.save.shake && game.screen == Screen::Playing { game.effects.shake() } else { Vec2::ZERO };
+    let camera = if in_level { game.eye - picture_size() / 2.0 + shake } else { Vec2::ZERO };
+    let view = View::new(assets, camera, game.touch);
+    clear_background(INK);
+    if in_level {
+        stage::draw(&view, game, &|text| controls.explain(text));
+    }
+
+    match game.screen {
+        Screen::Title => match menus::title(&view, game, controls) {
+            Some(TitleChoice::Continue) => game.start_level(game.save.next_level()),
+            Some(TitleChoice::New) => {
+                game.show(Screen::Difficulty);
+                game.cursor = game.save.difficulty as usize;
+            }
+            Some(TitleChoice::Levels) => {
+                game.show(Screen::Levels);
+                game.cursor = game.save.next_level() - 1;
+            }
+            Some(TitleChoice::Settings) => {
+                game.back = Screen::Title;
+                game.show(Screen::Settings);
+            }
+            Some(TitleChoice::Help) => {
+                game.back = Screen::Title;
+                game.show(Screen::Help);
+            }
+            None if !game.woken && controls.nav.any() => {
+                game.woken = true;
+                audio.music(Some(Track::Title));
+            }
+            None => {}
+        },
+        Screen::Difficulty => match menus::difficulty(&view, game, controls) {
+            Some(difficulty) => {
+                game.save.difficulty = difficulty;
+                game.save.store();
+                game.start_level(1);
+            }
+            None if menus::back(&view, controls.nav) => game.show(Screen::Title),
+            None => {}
+        },
+        Screen::Levels => match menus::levels(&view, game, controls) {
+            Some(number) => game.start_level(number),
+            None if menus::back(&view, controls.nav) => game.show(Screen::Title),
+            None => {}
+        },
+        Screen::Settings => {
+            if menus::settings(&view, game, controls) {
+                game.show(game.back);
+            }
+        }
+        Screen::Help => {
+            if menus::help(&view, controls) {
+                game.show(game.back);
+            }
+        }
+        Screen::Card => {
+            let number = game.world.number;
+            menus::card(&view, number, (game.since * 4.0).min(1.0));
+            // Once the card has faded in, a short stall does not show.
+            if game.since > 0.4 && audio.wanted() != Some(Track::for_level(number)) {
+                let tracks = [Track::for_level(number), Track::Boss];
+                audio.prepare(&tracks[..if game.world.has_boss() { 2 } else { 1 }]);
+                audio.music(Some(tracks[0]));
+            }
+            if game.since > 1.5 {
+                game.show(Screen::Playing);
+            }
+        }
+        Screen::Playing => {
+            hud::draw(&view, game, audio.muted);
+            let dark = match game.leaving {
+                Some(t) => t / FADE,
+                None => 1.0 - game.since / FADE,
+            };
+            view.cover(fade(INK, dark));
+        }
+        // The key that paused the game must not resume it in the same frame.
+        Screen::Paused if game.since == 0.0 => {}
+        Screen::Paused => match menus::paused(&view, game, controls) {
+            Some(PauseChoice::Resume) => {
+                game.show(Screen::Playing);
+                game.since = FADE;
+            }
+            Some(PauseChoice::Restart) => game.start_level(game.world.number),
+            Some(PauseChoice::Settings) => {
+                game.back = Screen::Paused;
+                game.show(Screen::Settings);
+            }
+            Some(PauseChoice::Help) => {
+                game.back = Screen::Paused;
+                game.show(Screen::Help);
+            }
+            Some(PauseChoice::Leave) => game.leave(audio),
+            None => {}
+        },
+        Screen::Defeat => match menus::defeat(&view, game, controls) {
+            Some(true) => {
+                game.world.revive();
+                game.reset_view();
+                audio.music(Some(Track::for_level(game.world.number)));
+                game.show(Screen::Playing);
+            }
+            Some(false) => game.leave(audio),
+            None => {}
+        },
+        Screen::Result => {
+            if menus::result(&view, game, controls) {
+                if game.world.number < LEVELS {
+                    game.start_level(game.world.number + 1);
+                } else {
+                    audio.prepare(&[Track::Title]);
+                    audio.music(Some(Track::Title));
+                    game.show(Screen::Victory);
+                }
+            }
+        }
+        Screen::Victory => {
+            if menus::victory(&view, game, controls, &game.save) {
+                game.show(Screen::Title);
+            }
+        }
+    }
+
+    view.bars();
+    if controls.touch() && before.0 == Screen::Playing && game.screen == Screen::Playing {
+        hud::buttons(&view, game, controls);
+    }
+    if controls.device == Device::Touch && screen_height() > screen_width() {
+        let text = "Turn your phone sideways for a bigger picture";
+        let width = view.measure(text, 21.0);
+        view.centred(
+            text,
+            view.size.x / 2.0,
+            -14.0,
+            (21.0 * view.size.x / width * 0.9).min(21.0),
+            fade(effects::CREAM, 0.7),
+        );
+    }
+
+    let after = (game.screen, game.cursor, game.save.music, game.save.effects);
+    if before.0 != Screen::Playing && after != before && game.screen != Screen::Defeat {
+        audio.cue(if after.0 == before.0 { Cue::Select } else { Cue::Confirm }, 0.4);
     }
 }
 
 pub async fn run() {
-    let mut assets = Assets::load().await;
-    let mut controls = Controls::default();
-    controls.touch = unsafe { touch_screen() } != 0;
+    let assets = Assets::load();
+    let mut audio = Audio::load();
+    audio.prepare(&[Track::Title]);
+    let mut controls = Controls::new(unsafe { touch_screen() } != 0);
     let mut game = Game::new();
     unsafe { game_ready() };
 
@@ -163,27 +444,15 @@ pub async fn run() {
         let dt = get_frame_time().min(0.1);
         game.since += dt;
         controls.read(game.screen == Screen::Playing);
-
+        game.touch = controls.touch();
         if controls.mute {
-            assets.toggle_mute();
+            audio.muted = !audio.muted;
         }
-        match game.screen {
-            Screen::Playing if controls.pause || unsafe { page_hidden() } != 0 => {
-                game.screen = Screen::Paused;
-            }
-            Screen::Playing => game.update(controls.input, dt, &mut assets),
-            Screen::Paused if controls.confirm || controls.pause => game.screen = Screen::Playing,
-            Screen::Title if controls.confirm => {
-                assets.start_music();
-                game.start_game();
-            }
-            Screen::GameOver if controls.confirm => game.start_level(game.world.number),
-            // A short wait stops a held attack key from skipping the result.
-            Screen::Victory if controls.confirm && game.since > 0.8 => game.start_game(),
-            _ => {}
-        }
-
-        View::new(&game).draw(&game, &assets, &controls);
+        audio.music_volume = game.save.music as f32 * 0.055;
+        audio.effects_volume = game.save.effects as f32 * 0.1;
+        audio.hushed = game.screen == Screen::Paused;
+        audio.update(dt);
+        frame(&mut game, &assets, &controls, &mut audio, dt);
         next_frame().await;
     }
 }

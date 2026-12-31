@@ -1,603 +1,150 @@
+//! The picture area: turning game pixels into screen pixels, and drawing text and shapes in it.
 use super::assets::Assets;
-use super::controls::{Button, Controls, BUTTONS};
-use super::{Game, Screen, FADE};
+use super::effects::CREAM;
 use macroquad::prelude::*;
-use stirling_samurai::level::TILE;
-use stirling_samurai::world::{
-    Mood, ATTACK_TIME, MAX_HEALTH, WOLF_CORPSE, WOLF_RECOVER, WOLF_WINDUP,
-};
 
-const TALL: f32 = 384.0;
+pub const INK: Color = Color::new(0.05, 0.03, 0.08, 1.0);
+/// Smallest and largest picture, in game pixels. Tall phones see more height, wide screens more width.
+const SHORTEST: f32 = 384.0;
+const TALLEST: f32 = 512.0;
 const NARROWEST: f32 = 520.0;
 const WIDEST: f32 = 960.0;
-const INK: Color = Color::new(0.05, 0.04, 0.08, 1.0);
-const CREAM: Color = Color::new(0.98, 0.94, 0.86, 1.0);
-const RED: Color = Color::new(0.86, 0.15, 0.17, 1.0);
-const GOLD: Color = Color::new(1.0, 0.82, 0.25, 1.0);
 
-/// Maps game pixels to the screen: `frame` is where the picture sits, `scale` how large it is.
-pub struct View {
-    frame: Rect,
-    scale: f32,
-    camera: Vec2,
+pub struct View<'a> {
+    pub assets: &'a Assets,
+    /// Where the picture sits on screen.
+    pub frame: Rect,
+    /// Screen pixels per game pixel.
+    pub scale: f32,
+    /// Size in game pixels.
+    pub size: Vec2,
+    /// Top left corner of the picture in the level.
+    pub camera: Vec2,
+    /// Fingers need larger rows and labels than a mouse does.
+    pub touch: bool,
 }
 
-impl View {
-    pub fn new(game: &Game) -> Self {
-        let (sw, sh) = (screen_width(), screen_height());
-        let wide = (sw / sh * TALL).clamp(NARROWEST, WIDEST);
-        let scale = (sw / wide).min(sh / TALL);
-        let (w, h) = (wide * scale, TALL * scale);
-        let frame = Rect::new((sw - w) / 2.0, (sh - h) / 2.0, w, h);
+pub fn fade(color: Color, a: f32) -> Color {
+    Color { a: color.a * a.clamp(0.0, 1.0), ..color }
+}
 
-        let (level, player) = (&game.world.level, &game.world.player.body);
-        let mut camera = vec2(
-            (player.x - wide * 0.38).clamp(0.0, (level.width() - wide).max(0.0)),
-            level.height() - TALL,
-        );
-        if game.screen == Screen::Playing {
-            camera += game.effects.shake();
-        }
+pub fn picture_size() -> Vec2 {
+    let shape = screen_width() / screen_height();
+    let wide = (shape * SHORTEST).clamp(NARROWEST, WIDEST);
+    vec2(wide, (wide / shape).clamp(SHORTEST, TALLEST))
+}
+
+impl<'a> View<'a> {
+    pub fn new(assets: &'a Assets, camera: Vec2, touch: bool) -> Self {
+        let (sw, sh, size) = (screen_width(), screen_height(), picture_size());
+        let scale = (sw / size.x).min(sh / size.y);
+        let (w, h) = (size.x * scale, size.y * scale);
+        // Upright, the picture moves up to leave room for the buttons.
+        let top = if sh > sw { (sh - h) * 0.3 } else { (sh - h) / 2.0 };
+        let frame = Rect::new((sw - w) / 2.0, top, w, h);
         // Whole screen pixels keep neighbouring tiles from showing gaps.
         let dots = scale * screen_dpi_scale();
-        camera = (camera * dots).round() / dots;
-        Self {
-            frame,
-            scale,
-            camera,
-        }
+        Self { assets, frame, scale, size, camera: (camera * dots).round() / dots, touch }
     }
 
-    fn at(&self, x: f32, y: f32) -> Vec2 {
-        vec2(
-            self.frame.x + (x - self.camera.x) * self.scale,
-            self.frame.y + (y - self.camera.y) * self.scale,
-        )
+    /// Screen position of a point in the level.
+    pub fn at(&self, x: f32, y: f32) -> Vec2 {
+        self.frame.point() + (vec2(x, y) - self.camera) * self.scale
     }
 
-    fn picture(&self, texture: &Texture2D, at: Vec2, size: Vec2, tint: Color) {
-        let params = DrawTextureParams {
-            dest_size: Some(size),
-            ..Default::default()
-        };
+    /// Screen position of a point in the picture, in game pixels from its top left.
+    pub fn on(&self, x: f32, y: f32) -> Vec2 {
+        self.frame.point() + vec2(x, y) * self.scale
+    }
+
+    pub fn picture(&self, texture: &Texture2D, at: Vec2, size: Vec2, tint: Color) {
+        let params = DrawTextureParams { dest_size: Some(size), ..Default::default() };
         draw_texture_ex(texture, at.x, at.y, tint, params);
     }
 
-    pub fn draw(&self, game: &Game, assets: &Assets, controls: &Controls) {
-        clear_background(INK);
-        match game.screen {
-            Screen::Title => self.title(game, assets, controls),
-            Screen::Victory => self.victory(game, assets, controls),
-            Screen::Paused => {
-                self.cover(&assets.pause);
-                self.shade(0.45);
-                self.banner(assets, "PAUSED", CREAM);
-                let hint = if controls.touch {
-                    "Tap to resume"
-                } else {
-                    "Click or press P to resume"
-                };
-                self.text(assets, hint, 0.5, 0.60, 22.0, CREAM);
-            }
-            Screen::Playing | Screen::GameOver => {
-                self.scene(game, assets);
-                self.bars();
-                if game.screen == Screen::Playing {
-                    self.hud(game, assets);
-                    if controls.touch {
-                        self.buttons(assets, controls);
-                    }
-                } else {
-                    self.shade(0.65);
-                    let size = vec2(TALL * 4.0 / 3.0, TALL) * self.scale * 0.8;
-                    let at = self.frame.center() - size * vec2(0.5, 0.6);
-                    self.picture(&assets.wasted, at, size, WHITE);
-                    let hint = if controls.touch {
-                        "Tap to try again"
-                    } else {
-                        "Click or press Enter to try again"
-                    };
-                    self.text(assets, hint, 0.5, 0.80, 24.0, CREAM);
-                }
-            }
-        }
-        if controls.touch && self.frame.y > 60.0 {
-            let at = vec2(self.frame.center().x, self.frame.y - 24.0);
-            self.text_at(
-                assets,
-                "Turn your phone sideways for a bigger picture",
-                at,
-                24.0,
-                CREAM,
-            );
-        }
+    /// A prop at its own size, with its top left corner at a point in the level.
+    pub fn prop(&self, texture: &Texture2D, x: f32, y: f32, tint: Color) {
+        self.picture(texture, self.at(x, y), texture.size() * self.scale, tint);
     }
 
-    /// Covers whatever was drawn outside the picture.
-    fn bars(&self) {
-        let (f, sw, sh) = (self.frame, screen_width(), screen_height());
-        if f.y > 0.5 {
-            draw_rectangle(0.0, 0.0, sw, f.y, INK);
-            draw_rectangle(0.0, f.bottom(), sw, f.y + 1.0, INK);
-        }
-        if f.x > 0.5 {
-            draw_rectangle(0.0, 0.0, f.x, sh, INK);
-            draw_rectangle(f.right(), 0.0, f.x + 1.0, sh, INK);
-        }
+    pub fn glow(&self, x: f32, y: f32, radius: f32, color: Color) {
+        let r = radius * self.scale;
+        self.picture(&self.assets.glow, self.at(x, y) - r, Vec2::splat(r * 2.0), color);
     }
 
-    fn scene(&self, game: &Game, assets: &Assets) {
-        self.background(game, assets);
-        self.birds(assets);
-        self.gate(game);
-        self.tiles(game, assets);
-        self.pickups(game, assets);
-        self.wolves(game, assets);
-        self.player(game, assets);
-
-        let rock = &game.world.rock;
-        let at = self.at(rock.body.x, rock.body.y - 22.0);
-        let size = 48.0 * self.scale;
-        draw_texture_ex(
-            &assets.rock,
-            at.x - size / 2.0,
-            at.y - size / 2.0,
-            WHITE,
-            DrawTextureParams {
-                dest_size: Some(Vec2::splat(size)),
-                source: Some(Rect::new(0.0, 0.0, 48.0, 48.0)),
-                rotation: rock.angle,
-                ..Default::default()
-            },
-        );
-
-        for s in &game.effects.sparks {
-            let (at, size) = (self.at(s.at.x, s.at.y), s.size * self.scale);
-            draw_rectangle(
-                at.x,
-                at.y,
-                size,
-                size,
-                Color {
-                    a: s.life.min(1.0),
-                    ..s.color
-                },
-            );
-        }
-        for (at, label, life) in &game.effects.labels {
-            let at = self.at(at.x, at.y);
-            self.text_at(assets, label, at, 18.0, Color { a: *life, ..CREAM });
-        }
-    }
-
-    fn background(&self, game: &Game, assets: &Assets) {
-        for (texture, speed) in &assets.backgrounds[game.world.number - 1] {
-            let w = texture.width() / texture.height() * self.frame.h;
-            let shift = (self.camera.x.max(0.0) * speed * self.scale) % w;
-            let mut x = self.frame.x - shift;
-            while x < self.frame.right() {
-                // The extra pixel hides the seam between copies.
-                self.picture(
-                    texture,
-                    vec2(x, self.frame.y),
-                    vec2(w + 1.0, self.frame.h),
-                    WHITE,
-                );
-                x += w;
-            }
-        }
-    }
-
-    fn birds(&self, assets: &Assets) {
-        let time = get_time() as f32;
-        for i in 0..4 {
-            let i = i as f32;
-            let lane = self.frame.w / self.scale + 160.0;
-            let x =
-                lane - (time * (38.0 + i * 5.0) + i * 230.0 + self.camera.x * 0.5) % lane - 50.0;
-            let y = 80.0 + i * 27.0 % 70.0 + (time * 1.3 + i).sin() * 6.0;
-            let frame = assets.birds.looped(time + i * 0.2, 0.18);
-            let at = vec2(self.frame.x + x * self.scale, self.frame.y + y * self.scale);
-            assets
-                .birds
-                .draw(frame, at.x, at.y, self.scale * 0.7, 1.0, WHITE);
-        }
-    }
-
-    /// A torii gate marks the end of the level.
-    fn gate(&self, game: &Game) {
-        let world = &game.world;
-        let (x, y) = (world.goal_x() - 4.0, world.level.height() - TILE);
-        let dark = Color::new(0.45, 0.07, 0.1, 1.0);
-        for (left, top, w, h, color) in [
-            (-34.0, -92.0, 8.0, 92.0, RED),
-            (26.0, -92.0, 8.0, 92.0, RED),
-            (-28.0, -92.0, 2.0, 92.0, dark),
-            (32.0, -92.0, 2.0, 92.0, dark),
-            (-42.0, -82.0, 84.0, 6.0, RED),
-            (-4.0, -98.0, 8.0, 18.0, RED),
-            (-50.0, -106.0, 100.0, 9.0, RED),
-            (-54.0, -111.0, 108.0, 5.0, INK),
-        ] {
-            let at = self.at(x + left, y + top);
-            draw_rectangle(at.x, at.y, w * self.scale, h * self.scale, color);
-        }
-    }
-
-    fn tiles(&self, game: &Game, assets: &Assets) {
-        let level = &game.world.level;
-        let first = (self.camera.x / TILE).floor() as i32;
-        let last = first + (self.frame.w / self.scale / TILE) as i32 + 2;
-        let size = Vec2::splat(TILE * self.scale + 0.5);
-        for row in 0..level.rows {
-            for col in first..=last {
-                let tile = level.tile(col, row);
-                let (x, y) = (col as f32 * TILE, row as f32 * TILE);
-                if tile == 'f' {
-                    let frame = assets
-                        .fire
-                        .looped(get_time() as f32 + col as f32 * 0.13, 0.1);
-                    let at = self.at(x + 16.0, y + TILE);
-                    assets.fire.draw(frame, at.x, at.y, self.scale, 1.0, WHITE);
-                } else if level.is_ground(col, row) {
-                    // A block standing on the ground would otherwise show grass underneath it.
-                    let covered = level.is_ground(col, row - 1);
-                    let found = assets.tiles.iter().find(|(c, _)| *c == tile);
-                    if let Some((_, texture)) = found {
-                        let texture = if covered { &assets.under } else { texture };
-                        self.picture(texture, self.at(x, y), size, WHITE);
-                    }
-                }
-            }
-        }
-    }
-
-    fn pickups(&self, game: &Game, assets: &Assets) {
-        let time = get_time() as f32;
-        let world = &game.world;
-        for (x, y) in &world.coins {
-            // Squeezing the width makes the flat coin look like it spins.
-            let turn = (time * 3.0 + x * 0.02).cos().abs().max(0.15);
-            let size = vec2(24.0 * turn, 24.0);
-            let at = self.at(x + 16.0 - size.x / 2.0, y + 5.0);
-            self.picture(&assets.coin, at, size * self.scale, WHITE);
-        }
-        let full = world.player.health == MAX_HEALTH;
-        for (x, y) in &world.hearts {
-            let bob = (time * 3.0 + x).sin() * 2.0;
-            let tint = Color {
-                a: if full { 0.6 } else { 1.0 },
-                ..WHITE
-            };
-            self.picture(
-                &assets.heart,
-                self.at(x + 5.0, y + 5.0 + bob),
-                Vec2::splat(22.0 * self.scale),
-                tint,
-            );
-        }
-    }
-
-    fn wolves(&self, game: &Game, assets: &Assets) {
-        let sheets = &assets.wolves[game.world.number - 1];
-        let time = game.world.time;
-        for wolf in &game.world.wolves {
-            let phase = time + wolf.health as f32 * 0.2;
-            let (sheet, frame) = match wolf.mood {
-                Mood::Idle => (&sheets.idle, sheets.idle.looped(phase, 0.12)),
-                Mood::Chase if wolf.body.vx == 0.0 => {
-                    (&sheets.idle, sheets.idle.looped(phase, 0.12))
-                }
-                Mood::Chase => (&sheets.walk, sheets.walk.looped(phase, 0.07)),
-                Mood::Windup(t) => (&sheets.attack, sheets.attack.at(t / WOLF_WINDUP * 0.75)),
-                Mood::Recover(t) if t < WOLF_RECOVER * 0.4 => {
-                    (&sheets.attack, sheets.attack.at(0.75 + t / WOLF_RECOVER))
-                }
-                Mood::Recover(_) => (&sheets.idle, sheets.idle.looped(phase, 0.12)),
-                Mood::Stunned(t) => (&sheets.hurt, sheets.hurt.looped(t, 0.1)),
-                Mood::Dead(t) => (&sheets.dead, sheets.dead.at(t / 0.4)),
-            };
-            let tint = match wolf.mood {
-                Mood::Dead(t) => Color {
-                    a: ((WOLF_CORPSE - t) * 2.0).clamp(0.0, 1.0),
-                    ..WHITE
-                },
-                Mood::Stunned(_) => Color::new(1.0, 0.6, 0.6, 1.0),
-                _ => WHITE,
-            };
-            let at = self.at(wolf.body.x, wolf.body.y);
-            sheet.draw(frame, at.x, at.y, self.scale, wolf.facing, tint);
-
-            if wolf.health < 3 && wolf.health > 0 {
-                let bar = self.at(wolf.body.x - 18.0, wolf.body.y - 100.0);
-                let s = self.scale;
-                draw_rectangle(bar.x - s, bar.y - s, 38.0 * s, 6.0 * s, INK);
-                draw_rectangle(bar.x, bar.y, 12.0 * wolf.health as f32 * s, 4.0 * s, RED);
-            }
-        }
-    }
-
-    fn player(&self, game: &Game, assets: &Assets) {
-        let p = &game.world.player;
-        let time = game.world.time;
-        let (sheet, frame) = if let Some(t) = p.dead {
-            (&assets.dead, assets.dead.at(t / 1.2))
-        } else if p.hurt > 0.0 {
-            (&assets.hurt, assets.hurt.looped(time, 0.1))
-        } else if let Some(t) = p.attack {
-            (&assets.attack, assets.attack.at(t / ATTACK_TIME))
-        } else if p.blocking {
-            (&assets.block, 1)
-        } else if !p.body.grounded {
-            // Frames 2 to 7 are the airborne ones; pick by speed so any jump height looks right.
-            (
-                &assets.jump,
-                (4.5 + p.body.vy / 160.0).clamp(2.0, 7.0) as usize,
-            )
-        } else if p.body.vx.abs() > 20.0 {
-            (&assets.run, assets.run.looped(time, 0.075))
-        } else {
-            (&assets.idle, assets.idle.looped(time, 0.14))
-        };
-        // Blink while nothing can hurt the player.
-        let blink = p.dead.is_none() && p.invulnerable > 0.0 && (time * 14.0) as i32 % 2 == 0;
-        let tint = Color {
-            a: if blink { 0.4 } else { 1.0 },
-            ..WHITE
-        };
-        let drop = if p.dead.is_none() && !p.body.grounded && p.attack.is_none() && p.hurt <= 0.0 {
-            12.0
-        } else {
-            0.0
-        };
-        let at = self.at(p.body.x, p.body.y + drop);
-        sheet.draw(frame, at.x, at.y, self.scale, p.facing, tint);
-    }
-
-    fn hud(&self, game: &Game, assets: &Assets) {
-        let (f, s) = (self.frame, self.scale);
-        for i in 0..MAX_HEALTH {
-            let full = i < game.world.player.health;
-            let tint = if full {
-                WHITE
-            } else {
-                Color::new(0.0, 0.0, 0.0, 0.45)
-            };
-            let at = vec2(f.x + (12.0 + i as f32 * 21.0) * s, f.y + 11.0 * s);
-            self.picture(&assets.heart, at, Vec2::splat(19.0 * s), tint);
-        }
-        let coins = format!("{}", game.coins + game.world.coins_taken);
-        self.picture(
-            &assets.coin,
-            vec2(f.x + 13.0 * s, f.y + 35.0 * s),
-            Vec2::splat(17.0 * s),
-            WHITE,
-        );
-        self.text_left(
-            assets,
-            &coins,
-            vec2(f.x + 36.0 * s, f.y + 50.0 * s),
-            22.0,
-            GOLD,
-        );
-
-        let score = format!("Score {}", game.score());
-        let width = self.measure(assets, &score, 22.0);
-        self.text_left(
-            assets,
-            &score,
-            vec2(f.right() - width - 12.0 * s, f.y + 28.0 * s),
-            22.0,
-            CREAM,
-        );
-        if assets.muted {
-            let width = self.measure(assets, "Muted", 16.0);
-            self.text_left(
-                assets,
-                "Muted",
-                vec2(f.right() - width - 12.0 * s, f.y + 46.0 * s),
-                16.0,
-                CREAM,
-            );
-        }
-
-        if game.since < 2.0 && game.leaving.is_none() {
-            let fade = (2.0 - game.since).min(1.0);
-            let name = format!("LEVEL {}", game.world.number);
-            self.text(assets, &name, 0.5, 0.40, 54.0, Color { a: fade, ..CREAM });
-        }
-        let dark = match game.leaving {
-            Some(t) => t / FADE,
-            None => 1.0 - game.since / FADE,
-        };
-        if dark > 0.0 {
-            draw_rectangle(
-                f.x,
-                f.y,
-                f.w,
-                f.h,
-                Color {
-                    a: dark.min(1.0),
-                    ..INK
-                },
-            );
-        }
-    }
-
-    fn buttons(&self, assets: &Assets, controls: &Controls) {
-        for button in BUTTONS {
-            let (at, r) = button.place();
-            let fill = if controls.is_held(button) { GOLD } else { INK };
-            draw_circle(at.x, at.y, r, Color { a: 0.3, ..fill });
-            draw_circle_lines(at.x, at.y, r, 2.0, Color { a: 0.7, ..CREAM });
-            let arrow = |dir: Vec2| {
-                let side = dir.perp() * r * 0.4;
-                let tail = at - dir * r * 0.25;
-                draw_triangle(at + dir * r * 0.45, tail + side, tail - side, CREAM);
-            };
-            match button {
-                Button::Left => arrow(vec2(-1.0, 0.0)),
-                Button::Right => arrow(vec2(1.0, 0.0)),
-                Button::Jump => arrow(vec2(0.0, -1.0)),
-                Button::Attack => self.button_label(assets, "HIT", at, r),
-                Button::Block => self.button_label(assets, "BLOCK", at, r),
-                Button::Pause => {
-                    for x in [-0.35, 0.1] {
-                        draw_rectangle(at.x + x * r, at.y - r * 0.4, r * 0.25, r * 0.8, CREAM);
-                    }
-                }
-            }
-        }
-    }
-
-    fn button_label(&self, assets: &Assets, label: &str, at: Vec2, r: f32) {
-        self.text_at(
-            assets,
-            label,
-            at + vec2(0.0, r * 0.2),
-            r * 0.7 / self.scale,
-            CREAM,
-        );
-    }
-
-    fn title(&self, game: &Game, assets: &Assets, controls: &Controls) {
-        self.cover(&assets.title);
-        self.shade(0.25);
-        self.text(assets, "STIRLING SAMURAI", 0.5, 0.27, 66.0, CREAM);
-        let start = if controls.touch {
-            "Tap to start"
-        } else {
-            "Click or press Enter to start"
-        };
-        let pulse = 0.65 + 0.35 * (get_time() as f32 * 3.0).sin();
-        self.text(assets, start, 0.5, 0.39, 26.0, Color { a: pulse, ..GOLD });
-        let lines = [
-            "Arrows  move and jump     A  attack     D  block",
-            "P  pause     M  mute     F  full screen",
-        ];
-        if !controls.touch {
-            for (i, line) in lines.iter().enumerate() {
-                self.text(assets, line, 0.5, 0.88 + i as f32 * 0.06, 19.0, CREAM);
-            }
-        }
-        if game.best > 0 {
-            self.text(
-                assets,
-                &format!("Best score {}", game.best),
-                0.5,
-                0.47,
-                20.0,
-                CREAM,
-            );
-        }
-    }
-
-    fn victory(&self, game: &Game, assets: &Assets, controls: &Controls) {
-        self.cover(&assets.victory);
-        self.shade(0.45);
-        self.banner(assets, "VICTORY", GOLD);
-        self.text(
-            assets,
-            &format!("Score {}", game.banked),
-            0.5,
-            0.60,
-            34.0,
-            CREAM,
-        );
-        let best = if game.new_best {
-            "New best score!".into()
-        } else {
-            format!("Best score {}", game.best)
-        };
-        self.text(
-            assets,
-            &format!("{} coins     {best}", game.coins),
-            0.5,
-            0.69,
-            22.0,
-            CREAM,
-        );
-        let again = if controls.touch {
-            "Tap to play again"
-        } else {
-            "Click or press Enter to play again"
-        };
-        self.text(assets, again, 0.5, 0.85, 22.0, CREAM);
-    }
-
-    fn banner(&self, assets: &Assets, text: &str, color: Color) {
-        self.text(assets, text, 0.5, 0.48, 76.0, color);
-    }
-
-    fn shade(&self, amount: f32) {
+    pub fn cover(&self, color: Color) {
         let f = self.frame;
-        draw_rectangle(f.x, f.y, f.w, f.h, Color { a: amount, ..INK });
+        draw_rectangle(f.x, f.y, f.w, f.h, color);
     }
 
-    /// Fills the picture area without stretching the image, trimming what does not fit.
-    fn cover(&self, texture: &Texture2D) {
-        let (f, tw, th) = (self.frame, texture.width(), texture.height());
-        let zoom = (f.w / tw).max(f.h / th);
-        let (w, h) = (f.w / zoom, f.h / zoom);
-        draw_texture_ex(
-            texture,
-            f.x,
-            f.y,
-            WHITE,
-            DrawTextureParams {
-                dest_size: Some(vec2(f.w, f.h)),
-                source: Some(Rect::new((tw - w) / 2.0, (th - h) * 0.7, w, h)),
-                ..Default::default()
-            },
-        );
+    /// A box in the picture, in game pixels.
+    pub fn block(&self, x: f32, y: f32, w: f32, h: f32, color: Color) {
+        let at = self.on(x, y);
+        draw_rectangle(at.x, at.y, w * self.scale, h * self.scale, color);
     }
 
-    /// Centred text; `x` and `y` are fractions of the picture, `size` is in game pixels.
-    fn text(&self, assets: &Assets, text: &str, x: f32, y: f32, size: f32, color: Color) {
-        let at = vec2(
-            self.frame.x + self.frame.w * x,
-            self.frame.y + self.frame.h * y,
-        );
-        self.text_at(assets, text, at, size, color);
-    }
-
-    fn text_at(&self, assets: &Assets, text: &str, at: Vec2, size: f32, color: Color) {
-        let width = self.measure(assets, text, size);
-        self.text_left(assets, text, at - vec2(width / 2.0, 0.0), size, color);
-    }
-
-    fn measure(&self, assets: &Assets, text: &str, size: f32) -> f32 {
-        measure_text(
-            text,
-            Some(&assets.font),
-            (size * self.scale).round() as u16,
-            1.0,
-        )
-        .width
-    }
-
-    fn text_left(&self, assets: &Assets, text: &str, at: Vec2, size: f32, color: Color) {
-        // Draw glyphs at the display's real resolution so they stay sharp.
-        let dpi = screen_dpi_scale();
-        let font_size = (size * self.scale * dpi).round() as u16;
-        let offset = (size * self.scale * 0.06).max(1.0);
-        let shadow = Color {
-            a: color.a * 0.8,
-            ..INK
-        };
-        for (shift, color) in [(offset, shadow), (0.0, color)] {
-            draw_text_ex(
-                text,
-                at.x + shift,
-                at.y + shift,
-                TextParams {
-                    font: Some(&assets.font),
-                    font_size,
-                    font_scale: 1.0 / dpi,
-                    color,
-                    ..Default::default()
-                },
-            );
+    pub fn panel(&self, x: f32, y: f32, w: f32, h: f32, color: Color, edge: Color) {
+        self.block(x, y, w, h, color);
+        for (x, y, w, h) in
+            [(x, y, w, 1.5), (x, y + h - 1.5, w, 1.5), (x, y, 1.5, h), (x + w - 1.5, y, 1.5, h)]
+        {
+            self.block(x, y, w, h, edge);
         }
+    }
+
+    /// Hides whatever was drawn outside the picture.
+    pub fn bars(&self) {
+        let (f, sw, sh) = (self.frame, screen_width(), screen_height());
+        draw_rectangle(0.0, 0.0, sw, f.y, INK);
+        draw_rectangle(0.0, f.bottom(), sw, sh - f.bottom() + 1.0, INK);
+        draw_rectangle(0.0, 0.0, f.x, sh, INK);
+        draw_rectangle(f.right(), 0.0, sw - f.right() + 1.0, sh, INK);
+    }
+
+    pub fn measure(&self, text: &str, size: f32) -> f32 {
+        let dpi = screen_dpi_scale();
+        let wanted = size * self.scale * dpi;
+        let font_size = ((wanted / 2.0).round() * 2.0).max(2.0);
+        measure_text(text, Some(&self.assets.font), font_size as u16, wanted / font_size / dpi).width
+            / self.scale
+    }
+
+    /// Text with its baseline at a screen position. `size` is in game pixels.
+    pub fn text_at(&self, text: &str, at: Vec2, size: f32, color: Color) {
+        // Drawn at the display's real resolution so that letters stay sharp.
+        let dpi = screen_dpi_scale();
+        // Even sizes only: every new size adds to the font's texture.
+        let wanted = size * self.scale * dpi;
+        let font_size = ((wanted / 2.0).round() * 2.0).max(2.0);
+        let offset = (size * self.scale * 0.06).max(1.0);
+        for (shift, color) in [(offset, fade(INK, color.a * 0.8)), (0.0, color)] {
+            let params = TextParams {
+                font: Some(&self.assets.font),
+                font_size: font_size as u16,
+                font_scale: wanted / font_size / dpi,
+                color,
+                ..Default::default()
+            };
+            draw_text_ex(text, at.x + shift, at.y + shift, params);
+        }
+    }
+
+    pub fn left(&self, text: &str, x: f32, y: f32, size: f32, color: Color) {
+        self.text_at(text, self.on(x, y), size, color);
+    }
+
+    pub fn right(&self, text: &str, x: f32, y: f32, size: f32, color: Color) {
+        self.left(text, x - self.measure(text, size), y, size, color);
+    }
+
+    pub fn centred(&self, text: &str, x: f32, y: f32, size: f32, color: Color) {
+        self.left(text, x - self.measure(text, size) / 2.0, y, size, color);
+    }
+
+    pub fn title(&self, text: &str, y: f32) {
+        let x = self.size.x / 2.0;
+        self.centred(text, x, y, 44.0, CREAM);
+        let half = self.measure(text, 44.0) / 2.0 + 14.0;
+        self.block(x - half, y + 9.0, half * 2.0, 2.0, super::effects::RED);
     }
 }

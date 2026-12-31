@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>Stirling Samurai</title>
-<meta name="claude:search" content="Stirling Samurai, a 2D pixel-art platform game. Run, jump, attack and block through two levels of wolves, rolling rocks and fire, collecting coins and hearts. Plays with a keyboard or on-screen touch buttons.">
+<meta name="claude:search" content="Stirling Samurai, a 2D pixel-art action platform game. Six levels with combos, dashes, parries, throwing stars, hidden scrolls and two bosses. Plays with a keyboard, a gamepad or on-screen touch buttons.">
 <meta name="description" content="A 2D samurai platform game that runs in the browser.">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
 <style>
@@ -37,17 +37,32 @@ WebAssembly.compileStreaming = undefined;
 {
   const canvas = document.getElementById('glcanvas');
   const status = document.getElementById('status');
-  const KEY = 'stirling-samurai-best';
+  const KEY = 'stirling-samurai-save';
 
   miniquad_add_plugin({
     name: 'stirling_samurai',
     register_plugin(imports) {
       // Storage can be blocked, for example in private windows; the game works without it.
-      imports.env.best_score_load = () => {
-        try { return Number(localStorage.getItem(KEY)) || 0; } catch { return 0; }
+      let saved = [];
+      try { saved = JSON.parse(localStorage.getItem(KEY)) || []; } catch {}
+      // Slot 2 is screen shake.
+      if (matchMedia('(prefers-reduced-motion: reduce)').matches) saved[2] ??= 0;
+      imports.env.save_get = slot => saved[slot] ?? 0xffffffff;
+      imports.env.save_set = (slot, value) => {
+        saved[slot] = value >>> 0;
+        try { localStorage.setItem(KEY, JSON.stringify(saved)); } catch {}
       };
-      imports.env.best_score_save = score => {
-        try { localStorage.setItem(KEY, score); } catch {}
+      // Left, right, up, down, then the buttons for jump, dash, attack, throw, block, special and pause.
+      imports.env.gamepad_buttons = () => {
+        let bits = 0;
+        for (const pad of navigator.getGamepads?.() ?? []) {
+          if (!pad) continue;
+          const on = (...list) => list.some(i => pad.buttons[i]?.pressed);
+          const [x = 0, y = 0] = pad.axes;
+          [on(14) || x < -0.4, on(15) || x > 0.4, on(12) || y < -0.6, on(13) || y > 0.6,
+           on(0), on(1), on(2), on(3), on(4, 5), on(6, 7), on(9)].forEach((held, i) => { bits |= held << i; });
+        }
+        return bits;
       };
       imports.env.page_hidden = () => Number(document.hidden);
       imports.env.touch_screen = () => Number(matchMedia('(pointer: coarse)').matches);

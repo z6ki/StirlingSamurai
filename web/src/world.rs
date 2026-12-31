@@ -1,54 +1,87 @@
-//! Player, wolves, rock, pickups and the rules between them. Distances are pixels, times seconds.
-use crate::level::{Level, TILE};
+//! One level in play: the player, enemies, hazards and pickups, and the rules between them.
+//! Distances are pixels and times are seconds.
+pub use crate::body::STEP;
+use crate::body::{Body, Platform, Ride};
+pub use crate::foes::{Attack, Breed, Foe, Mood, CORPSE};
+use crate::level::{tile_at, Level, INFO, TILE};
+pub use crate::player::{Player, COMBO, DASH_TIME, DEATH_TIME, FULL_FOCUS, MAX_STARS, SPECIAL_TIME};
 
-pub const STEP: f32 = 1.0 / 120.0;
-pub const MAX_HEALTH: i32 = 7;
-pub const LEVELS: usize = 2;
+const ROCK_SPEED: f32 = 150.0;
+pub const ROCK_RADIUS: f32 = 20.0;
+const ROCK_EVERY: f32 = 2.8;
 
-const RUN_SPEED: f32 = 190.0;
-const JUMP_SPEED: f32 = 590.0;
-const RISE_GRAVITY: f32 = 1500.0;
-const FALL_GRAVITY: f32 = 1900.0;
-const MAX_FALL: f32 = 700.0;
-const COYOTE: f32 = 0.1;
-const JUMP_BUFFER: f32 = 0.12;
-
-pub const ATTACK_TIME: f32 = 0.36;
-const ATTACK_ACTIVE: std::ops::Range<f32> = 0.1..0.28;
-const ATTACK_REACH: f32 = 66.0;
-const INVULNERABLE: f32 = 1.2;
-
-const WOLF_SIGHT: f32 = 300.0;
-const WOLF_REACH: f32 = 46.0;
-pub const WOLF_WINDUP: f32 = 0.45;
-pub const WOLF_RECOVER: f32 = 0.7;
-pub const WOLF_CORPSE: f32 = 2.0;
-const ROCK_SPEED: f32 = 95.0;
-const ROCK_RADIUS: f32 = 20.0;
-
-#[derive(Default, Clone, Copy)]
+#[derive(Default, Clone, Copy, PartialEq, Debug)]
 pub struct Input {
     pub left: bool,
     pub right: bool,
     pub jump: bool,
+    pub block: bool,
     pub jump_pressed: bool,
     pub attack_pressed: bool,
-    pub block: bool,
+    pub throw_pressed: bool,
+    pub dash_pressed: bool,
+    pub special_pressed: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+impl Input {
+    /// The same buttons, still held but no longer newly pressed.
+    pub fn held(self) -> Self {
+        Self { left: self.left, right: self.right, jump: self.jump, block: self.block, ..Self::default() }
+    }
+
+    /// Adds the presses of an earlier frame that has not been played yet.
+    pub fn with_presses(self, earlier: Self) -> Self {
+        Self {
+            jump_pressed: self.jump_pressed || earlier.jump_pressed,
+            attack_pressed: self.attack_pressed || earlier.attack_pressed,
+            throw_pressed: self.throw_pressed || earlier.throw_pressed,
+            dash_pressed: self.dash_pressed || earlier.dash_pressed,
+            special_pressed: self.special_pressed || earlier.special_pressed,
+            ..self
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
+    Step,
     Jump,
+    SecondJump,
+    WallJump,
     Land,
+    Dash,
     Swing,
-    WolfHit,
-    WolfDead,
+    Finisher,
+    Special,
+    Throw,
+    Hit,
+    HeavyHit,
+    Slain,
+    CrowDown,
+    BossDown,
+    Enraged,
     Growl,
+    Howl,
+    Caw,
+    Alert,
+    Warn,
+    FoeSwipe,
+    FoeSlash,
+    Slam,
     Blocked,
+    Parry,
     Hurt,
+    Fell,
     Dead,
     Coin,
     Heart,
+    Stars,
+    Scroll,
+    Shrine,
+    Crumble,
+    Smash,
+    RockLand,
+    BossWakes,
 }
 
 /// Something the renderer should show or play, and where it happened.
@@ -57,500 +90,418 @@ pub struct Event {
     pub kind: Kind,
     pub x: f32,
     pub y: f32,
+    pub dir: f32,
 }
 
-/// `x` is the centre and `y` the feet.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Difficulty {
+    Gentle,
+    Samurai,
+    Master,
+}
+
+impl Difficulty {
+    pub const ALL: [Self; 3] = [Self::Gentle, Self::Samurai, Self::Master];
+
+    pub fn health(self) -> i32 {
+        [10, 7, 5][self as usize]
+    }
+
+    pub(crate) fn speed(self) -> f32 {
+        [0.8, 1.0, 1.18][self as usize]
+    }
+
+    pub fn name(self) -> &'static str {
+        ["Gentle", "Samurai", "Master"][self as usize]
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum ShotKind {
+    Star,
+    Wave,
+}
+
 #[derive(Clone, Copy)]
-pub struct Body {
+pub struct Shot {
+    pub kind: ShotKind,
     pub x: f32,
     pub y: f32,
     pub vx: f32,
     pub vy: f32,
-    pub w: f32,
-    pub h: f32,
-    pub grounded: bool,
+    pub hostile: bool,
+    pub life: f32,
 }
 
-impl Body {
-    fn new(x: f32, y: f32, w: f32, h: f32) -> Self {
-        Self {
-            x,
-            y,
-            vx: 0.0,
-            vy: 0.0,
-            w,
-            h,
-            grounded: true,
-        }
-    }
-
-    fn step(&mut self, level: &Level, dt: f32) {
-        let g = if self.vy < 0.0 {
-            RISE_GRAVITY
-        } else {
-            FALL_GRAVITY
-        };
-        self.vy = (self.vy + g * dt).min(MAX_FALL);
-
-        self.x += self.vx * dt;
-        if self.vx != 0.0 {
-            let side = self.vx.signum();
-            let col = tile_at(self.x + side * self.w / 2.0);
-            let rows = tile_at(self.y - self.h)..=tile_at(self.y - 1.0);
-            if rows.into_iter().any(|row| level.is_wall(col, row)) {
-                let edge = if side > 0.0 { col } else { col + 1 } as f32 * TILE;
-                self.x = edge - side * (self.w / 2.0 + 0.01);
-                self.vx = 0.0;
-            }
-        }
-
-        let old_feet = self.y;
-        self.y += self.vy * dt;
-        self.grounded = false;
-        if self.vy >= 0.0 {
-            let row = tile_at(self.y);
-            let top = row as f32 * TILE;
-            if old_feet <= top + 0.01 && self.columns().any(|col| level.is_ground(col, row)) {
-                self.y = top;
-                self.vy = 0.0;
-                self.grounded = true;
-            }
-        }
-    }
-
-    fn columns(&self) -> std::ops::RangeInclusive<i32> {
-        tile_at(self.x - self.w / 2.0)..=tile_at(self.x + self.w / 2.0 - 0.01)
-    }
-
-    fn overlaps_box(&self, left: f32, top: f32, w: f32, h: f32) -> bool {
-        self.x + self.w / 2.0 > left
-            && self.x - self.w / 2.0 < left + w
-            && self.y > top
-            && self.y - self.h < top + h
-    }
-
-    /// Wolves and rocks hop when a block or low platform is in their way.
-    fn hop_if_blocked(&mut self, level: &Level, dir: f32) {
-        if !self.grounded {
-            return;
-        }
-        let col = tile_at(self.x + dir * (self.w / 2.0 + 14.0));
-        let rows = tile_at(self.y - self.h)..=tile_at(self.y - 1.0);
-        if rows.into_iter().any(|row| level.is_ground(col, row)) {
-            self.vy = -470.0;
-        }
+impl Shot {
+    pub(crate) fn new(kind: ShotKind, x: f32, y: f32, vx: f32, vy: f32, hostile: bool) -> Self {
+        let life = if kind == ShotKind::Wave { 0.9 } else { 2.0 };
+        Self { kind, x, y, vx, vy, hostile, life }
     }
 }
 
-fn tile_at(v: f32) -> i32 {
-    (v / TILE).floor() as i32
-}
-
-pub struct Player {
-    pub body: Body,
-    pub facing: f32,
-    pub health: i32,
-    pub attack: Option<f32>,
-    pub blocking: bool,
-    pub hurt: f32,
-    pub invulnerable: f32,
-    pub dead: Option<f32>,
-    coyote: f32,
-    jump_buffer: f32,
-}
-
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Mood {
-    Idle,
-    Chase,
-    Windup(f32),
-    Recover(f32),
-    Stunned(f32),
-    Dead(f32),
-}
-
-pub struct Wolf {
-    pub body: Body,
-    pub facing: f32,
-    pub health: i32,
-    pub mood: Mood,
-    /// Set once per swing so one swing cannot hit twice.
-    struck: bool,
-}
-
+#[derive(Clone)]
 pub struct Rock {
     pub body: Body,
     pub angle: f32,
+    life: f32,
 }
 
+#[derive(Clone)]
 pub struct World {
     pub number: usize,
+    pub difficulty: Difficulty,
     pub level: Level,
     pub player: Player,
-    pub wolves: Vec<Wolf>,
-    pub rock: Rock,
+    pub foes: Vec<Foe>,
+    pub shots: Vec<Shot>,
+    pub rocks: Vec<Rock>,
+    pub platforms: Vec<Platform>,
     pub coins: Vec<(f32, f32)>,
     pub hearts: Vec<(f32, f32)>,
-    pub coins_taken: u32,
-    pub wolves_slain: u32,
+    pub scrolls: Vec<(f32, f32)>,
+    /// Throwing stars left by enemies.
+    pub drops: Vec<(f32, f32)>,
+    pub shrines: Vec<(f32, f32, bool)>,
+    pub hints: Vec<(f32, f32, &'static str)>,
+    pub gate: (f32, f32),
+    pub arena: Option<(f32, f32)>,
+    pub boss_awake: bool,
+    pub boss_down: bool,
+    pub coins_total: usize,
+    pub foes_total: usize,
+    pub coins_taken: usize,
+    pub scrolls_taken: usize,
+    pub slain: usize,
+    pub score: u32,
+    pub deaths: u32,
     pub time: f32,
+    pub combo: u32,
+    pub combo_left: f32,
+    pub best_combo: u32,
     pub finished: bool,
     pub events: Vec<Event>,
+    /// Damage dealt, to float above the target.
+    pub numbers: Vec<(f32, f32, i32)>,
+    pub(crate) arrivals: Vec<Foe>,
+    pub(crate) arena_wall: i32,
+    pub(crate) arena_floor: i32,
+    launchers: Vec<(f32, f32, f32)>,
+    respawn: (f32, f32),
+    seed: u32,
 }
 
 impl World {
-    pub fn new(number: usize, health: i32) -> Self {
+    pub fn new(number: usize, difficulty: Difficulty) -> Self {
         let level = Level::load(number);
-        let floor = level.height() - TILE;
-        let wolves = (0..number + 1)
-            .map(|i| Wolf {
-                body: Body::new(590.0 + i as f32 * 300.0, floor, 40.0, 60.0),
-                facing: -1.0,
-                health: 3,
-                mood: Mood::Idle,
-                struck: false,
+        let corner = |(col, row): (i32, i32)| (col as f32 * TILE, row as f32 * TILE);
+        let spots = |tile| level.find(tile).into_iter().map(corner).collect::<Vec<_>>();
+
+        let start = level.find(b'P')[0];
+        let player = Player::new(start.0, start.1, difficulty.health());
+        let mut foes = Vec::new();
+        for tile in *b"wrntcB" {
+            let breed = Breed::from_tile(tile, number).expect("enemy tile");
+            foes.extend(level.find(tile).into_iter().map(|(col, row)| Foe::at_tile(breed, col, row)));
+        }
+        let platforms = [(b'M', Ride::Slide), (b'V', Ride::Lift), (b'~', Ride::Crumble)]
+            .into_iter()
+            .flat_map(|(tile, ride)| {
+                level.find(tile).into_iter().map(move |(col, row)| Platform::new(ride, col, row))
             })
             .collect();
-        let rock_x = if number == 1 { 800.0 } else { 1500.0 };
+        let hints = spots(b'?').into_iter().zip(INFO[number - 1].hints).map(|((x, y), text)| (x, y, *text));
+        let gate = corner(level.find(b'G')[0]);
+        let wall = level.find(b'Z').first().copied();
+        let arena =
+            level.find(b'A').first().map(|a| (a.0 as f32 * TILE, wall.expect("arena end").0 as f32 * TILE));
+        let coins = spots(b'g');
         Self {
             number,
-            player: Player {
-                body: Body::new(100.0, floor, 26.0, 58.0),
-                facing: 1.0,
-                health,
-                attack: None,
-                blocking: false,
-                hurt: 0.0,
-                invulnerable: 0.0,
-                dead: None,
-                coyote: 0.0,
-                jump_buffer: 0.0,
-            },
-            wolves,
-            rock: Rock {
-                body: Body::new(rock_x, floor, 40.0, 40.0),
-                angle: 0.0,
-            },
-            coins: level.find('g'),
-            hearts: level.find('h'),
+            difficulty,
+            respawn: (player.body.x, player.body.y),
+            player,
+            foes_total: foes.len(),
+            foes,
+            shots: Vec::new(),
+            rocks: Vec::new(),
+            platforms,
+            coins_total: coins.len(),
+            coins,
+            hearts: spots(b'h'),
+            scrolls: spots(b'S'),
+            drops: Vec::new(),
+            shrines: spots(b'C').into_iter().map(|(x, y)| (x, y, false)).collect(),
+            hints: hints.collect(),
+            gate,
+            arena,
+            boss_awake: false,
+            boss_down: false,
             coins_taken: 0,
-            wolves_slain: 0,
+            scrolls_taken: 0,
+            slain: 0,
+            score: 0,
+            deaths: 0,
             time: 0.0,
+            combo: 0,
+            combo_left: 0.0,
+            best_combo: 0,
             finished: false,
             events: Vec::new(),
+            numbers: Vec::new(),
+            arrivals: Vec::new(),
+            arena_wall: wall.map_or(-1, |w| w.0),
+            arena_floor: tile_at(gate.1) + 1,
+            launchers: spots(b'O').into_iter().map(|(x, y)| (x, y, 0.5)).collect(),
+            seed: 0x9e37_79b9 ^ number as u32,
             level,
         }
     }
 
-    pub fn score(&self) -> u32 {
-        self.coins_taken * 100 + self.wolves_slain * 250
-    }
-
     pub fn step(&mut self, input: Input) {
         self.time += STEP;
+        self.combo_left = (self.combo_left - STEP).max(0.0);
+        if self.combo_left == 0.0 {
+            self.combo = 0;
+        }
+        for i in 0..self.platforms.len() {
+            if self.platforms[i].step(self.time) {
+                let p = self.platforms[i];
+                self.emit(Kind::Crumble, p.x + p.w / 2.0, p.y, 0.0);
+            }
+        }
         self.step_player(input);
-        self.step_wolves();
-        self.step_rock();
-        if self.player.dead.is_none() {
+        self.wake_boss();
+        self.step_foes();
+        self.step_rocks();
+        self.step_shots();
+        if self.player.alive() {
             self.collect();
-            self.touch_fire();
-            self.finished |= self.player.body.x > self.goal_x();
+            self.touch_hazards();
+            let open = !self.has_boss() || self.boss_down;
+            let (x, y) = self.gate;
+            self.finished |= open && self.player.body.touches(x + 6.0, y - TILE, 20.0, 2.0 * TILE);
         }
     }
 
-    pub fn goal_x(&self) -> f32 {
-        self.level.width() - 50.0
+    pub fn has_boss(&self) -> bool {
+        self.arena_wall >= 0
     }
 
-    fn emit(&mut self, kind: Kind, x: f32, y: f32) {
-        self.events.push(Event { kind, x, y });
+    pub fn boss(&self) -> Option<&Foe> {
+        self.foes.iter().find(|f| f.breed.is_boss() && f.alive())
     }
 
-    fn step_player(&mut self, input: Input) {
-        let p = &mut self.player;
-        let was_grounded = p.body.grounded;
-        let mut jumped = false;
-        let mut swung = false;
+    /// After a defeat: back to the last shrine with full health. Slain enemies stay slain.
+    pub fn revive(&mut self) {
+        let old = &self.player;
+        let mut player = Player::new(0, 0, old.max_health);
+        player.body = Body::new(self.respawn.0, self.respawn.1, player.body.w, player.body.h);
+        player.stars = old.stars.max(5);
+        player.swing_id = old.swing_id;
+        player.invulnerable = 1.5;
+        self.player = player;
+        self.foes.retain(|f| f.alive() && !f.is_summoned());
+        self.foes.iter_mut().for_each(Foe::reset);
+        self.shots.clear();
+        self.rocks.clear();
+        self.boss_awake = false;
+    }
 
-        p.hurt = (p.hurt - STEP).max(0.0);
-        p.invulnerable = (p.invulnerable - STEP).max(0.0);
-        if let Some(t) = &mut p.dead {
-            *t += STEP;
-            p.body.vx *= 0.97;
-        } else if p.hurt > 0.0 {
-            p.blocking = false;
-            p.attack = None;
-        } else {
-            p.attack = p.attack.map(|t| t + STEP).filter(|t| *t < ATTACK_TIME);
-            p.blocking = input.block && p.body.grounded && p.attack.is_none();
+    /// Whole-level grade: S, A, B or C.
+    pub fn rank(&self) -> char {
+        let coins = self.coins_taken as f32 / self.coins_total.max(1) as f32;
+        let slain = self.slain as f32 / self.foes_total.max(1) as f32;
+        let quick = self.time <= INFO[self.number - 1].par;
+        let marks = (self.deaths == 0) as u32 * 2
+            + quick as u32
+            + (coins >= 0.8) as u32
+            + (slain >= 0.8) as u32
+            + (self.scrolls_taken == 3) as u32;
+        match marks {
+            6 => 'S',
+            4..=5 => 'A',
+            2..=3 => 'B',
+            _ => 'C',
+        }
+    }
 
-            let dir = input.right as i32 as f32 - input.left as i32 as f32;
-            if dir != 0.0 && p.attack.is_none() {
-                p.facing = dir;
+    pub fn final_score(&self) -> u32 {
+        let spare = (INFO[self.number - 1].par * 1.5 - self.time).max(0.0) as u32;
+        let bonus = self.player.health as u32 * 100 + spare * 20 + self.scrolls_taken as u32 * 500;
+        (self.score + bonus).saturating_sub(self.deaths * 500)
+    }
+
+    pub(crate) fn emit(&mut self, kind: Kind, x: f32, y: f32, dir: f32) {
+        self.events.push(Event { kind, x, y, dir });
+    }
+
+    pub(crate) fn roll(&mut self) -> f32 {
+        self.seed ^= self.seed << 13;
+        self.seed ^= self.seed >> 17;
+        self.seed ^= self.seed << 5;
+        self.seed as f32 / u32::MAX as f32
+    }
+
+    pub(crate) fn chance(&mut self, odds: f32) -> bool {
+        self.roll() < odds
+    }
+
+    pub(crate) fn gain_focus(&mut self, amount: f32) {
+        self.player.focus = (self.player.focus + amount).min(FULL_FOCUS);
+    }
+
+    fn wake_boss(&mut self) {
+        let Some((left, _)) = self.arena else { return };
+        if !self.boss_awake && self.player.alive() && self.player.body.x > left + 110.0 {
+            self.boss_awake = true;
+            let (x, y) = self.boss().map_or((0.0, 0.0), |b| (b.body.x, b.body.middle()));
+            self.emit(Kind::BossWakes, x, y, 0.0);
+        }
+    }
+
+    fn step_rocks(&mut self) {
+        let px = self.player.body.x;
+        for i in 0..self.launchers.len() {
+            let (x, y, wait) = &mut self.launchers[i];
+            // Only while the player is on the way up, not after they have passed.
+            if (-60.0..760.0).contains(&(*x - px)) {
+                *wait -= STEP;
+                if *wait <= 0.0 {
+                    *wait = ROCK_EVERY;
+                    let body = Body::new(*x + 16.0, *y + TILE, 36.0, 36.0);
+                    self.rocks.push(Rock { body, angle: 0.0, life: 9.0 });
+                }
             }
-            let pace = if p.blocking {
-                0.0
-            } else if p.attack.is_some() && p.body.grounded {
-                0.4
+        }
+        for i in 0..self.rocks.len() {
+            let rock = &mut self.rocks[i];
+            let falling = rock.body.vy;
+            rock.life -= STEP;
+            rock.body.vx = -ROCK_SPEED;
+            rock.body.step(&self.level, &self.platforms);
+            rock.angle -= ROCK_SPEED * STEP / ROCK_RADIUS;
+            if rock.body.wall != 0.0 {
+                rock.life = 0.0;
+            }
+            let (x, y, ended) = (rock.body.x, rock.body.y - 18.0, rock.life <= 0.0);
+            if rock.body.grounded && falling > 250.0 {
+                self.emit(Kind::RockLand, x, y + 18.0, 0.0);
+            }
+            if ended {
+                self.emit(Kind::Smash, x, y, 0.0);
+            }
+            if self.player.body.touches(x - 15.0, y - 15.0, 30.0, 30.0) {
+                let side = if x > px { -1.0 } else { 1.0 };
+                self.damage_player(2, side * 230.0, -260.0);
+            }
+        }
+        let floor = self.level.height() + 60.0;
+        self.rocks.retain(|r| r.life > 0.0 && r.body.y < floor);
+    }
+
+    fn step_shots(&mut self) {
+        let mut shots = std::mem::take(&mut self.shots);
+        for shot in &mut shots {
+            shot.x += shot.vx * STEP;
+            shot.y += shot.vy * STEP;
+            shot.life -= STEP;
+            if self.level.is_solid(tile_at(shot.x), tile_at(shot.y)) {
+                shot.life = 0.0;
+                self.emit(Kind::Blocked, shot.x, shot.y, 0.0);
+            } else if shot.kind == ShotKind::Wave
+                && !self.level.is_floor(tile_at(shot.x), tile_at(shot.y + 20.0))
+            {
+                shot.life = 0.0;
+            } else if shot.hostile {
+                self.shot_meets_player(shot);
             } else {
-                1.0
-            };
-            let target = dir * RUN_SPEED * pace;
-            p.body.vx += (target - p.body.vx) * (STEP * 18.0);
-            if (target - p.body.vx).abs() < 1.0 {
-                p.body.vx = target;
-            }
-
-            p.coyote = if p.body.grounded {
-                COYOTE
-            } else {
-                p.coyote - STEP
-            };
-            p.jump_buffer = if input.jump_pressed {
-                JUMP_BUFFER
-            } else {
-                p.jump_buffer - STEP
-            };
-            if p.jump_buffer > 0.0 && p.coyote > 0.0 {
-                p.body.vy = -JUMP_SPEED;
-                p.jump_buffer = 0.0;
-                p.coyote = 0.0;
-                jumped = true;
-            }
-            // Letting go early makes a shorter jump.
-            if !input.jump && p.body.vy < -240.0 {
-                p.body.vy = -240.0;
-            }
-
-            if input.attack_pressed && p.attack.is_none() {
-                p.attack = Some(0.0);
-                p.blocking = false;
-                swung = true;
+                let hit = self
+                    .foes
+                    .iter()
+                    .position(|f| f.alive() && f.body.touches(shot.x - 8.0, shot.y - 8.0, 16.0, 16.0));
+                if let Some(i) = hit {
+                    shot.life = 0.0;
+                    self.hit_foe(i, 1, shot.vx.signum(), false, false);
+                }
             }
         }
-
-        p.body.step(&self.level, STEP);
-        let half = p.body.w / 2.0;
-        p.body.x = p.body.x.clamp(half, self.level.width() - half);
-
-        let (x, y, landed) = (p.body.x, p.body.y, !was_grounded && p.body.grounded);
-        if swung {
-            self.wolves.iter_mut().for_each(|w| w.struck = false);
-            self.emit(Kind::Swing, x, y);
-        }
-        if jumped {
-            self.emit(Kind::Jump, x, y);
-        }
-        if landed {
-            self.emit(Kind::Land, x, y);
-        }
-        self.strike_wolves();
+        shots.append(&mut self.shots);
+        shots.retain(|s| s.life > 0.0);
+        self.shots = shots;
     }
 
-    fn strike_wolves(&mut self) {
-        let p = &self.player;
-        if !p.attack.is_some_and(|t| ATTACK_ACTIVE.contains(&t)) {
+    fn shot_meets_player(&mut self, shot: &mut Shot) {
+        let (half, tall) = if shot.kind == ShotKind::Wave { (14.0, 14.0) } else { (7.0, 7.0) };
+        if !self.player.body.touches(shot.x - half, shot.y - tall, half * 2.0, tall * 2.0) {
             return;
         }
-        let left = if p.facing > 0.0 {
-            p.body.x - 10.0
-        } else {
-            p.body.x + 10.0 - ATTACK_REACH
-        };
-        let (top, facing) = (p.body.y - p.body.h, p.facing);
-        for wolf in &mut self.wolves {
-            if wolf.struck
-                || matches!(wolf.mood, Mood::Dead(_))
-                || !wolf.body.overlaps_box(left, top, ATTACK_REACH, 50.0)
-            {
-                continue;
-            }
-            wolf.struck = true;
-            wolf.health -= 1;
-            wolf.body.vx = facing * 170.0;
-            let kind = if wolf.health > 0 {
-                wolf.mood = Mood::Stunned(0.35);
-                Kind::WolfHit
-            } else {
-                wolf.mood = Mood::Dead(0.0);
-                self.wolves_slain += 1;
-                Kind::WolfDead
-            };
-            self.events.push(Event {
-                kind,
-                x: wolf.body.x,
-                y: wolf.body.y - 35.0,
-            });
+        let side = -shot.vx.signum();
+        let (guarded, parried) = self.guard_against(side);
+        if parried && shot.kind == ShotKind::Star {
+            shot.hostile = false;
+            shot.vx = -shot.vx * 1.7;
+            shot.vy = -shot.vy * 1.7;
+            shot.life = 1.5;
+            self.gain_focus(15.0);
+            self.emit(Kind::Parry, shot.x, shot.y, side);
+        } else if guarded {
+            shot.life = 0.0;
+            self.gain_focus(4.0);
+            self.emit(Kind::Blocked, shot.x, shot.y, side);
+        } else if self.damage_player(1, -side * 170.0, -170.0) {
+            shot.life = 0.0;
         }
     }
 
-    fn step_wolves(&mut self) {
-        let (px, py, player_alive) = (
-            self.player.body.x,
-            self.player.body.y,
-            self.player.dead.is_none(),
-        );
-        let speed = if self.number == 1 { 85.0 } else { 125.0 };
-        let mut strikes = Vec::new();
-
-        for wolf in &mut self.wolves {
-            let (dx, dy) = (px - wolf.body.x, py - wolf.body.y);
-            let toward = if dx < 0.0 { -1.0 } else { 1.0 };
-            let sees = player_alive && dx.abs() < WOLF_SIGHT;
-            match &mut wolf.mood {
-                Mood::Idle => {
-                    wolf.body.vx = 0.0;
-                    if sees {
-                        wolf.mood = Mood::Chase;
-                        self.events.push(Event {
-                            kind: Kind::Growl,
-                            x: wolf.body.x,
-                            y: wolf.body.y,
-                        });
-                    }
-                }
-                Mood::Chase => {
-                    // Standing above a nearby player, keep walking to drop off the edge.
-                    let above = dy >= 50.0 && dx.abs() < 90.0;
-                    if dx.abs() > 8.0 && !above {
-                        wolf.facing = toward;
-                    }
-                    wolf.body.vx = if above || dx.abs() > WOLF_REACH * 0.8 {
-                        wolf.facing * speed
-                    } else {
-                        0.0
-                    };
-                    if !player_alive || dx.abs() > WOLF_SIGHT * 1.6 {
-                        wolf.mood = Mood::Idle;
-                    } else if dx.abs() < WOLF_REACH && dy.abs() < 50.0 && wolf.body.grounded {
-                        wolf.mood = Mood::Windup(0.0);
-                    } else if wolf.body.vx != 0.0 {
-                        wolf.body.hop_if_blocked(&self.level, wolf.facing);
-                    }
-                }
-                Mood::Windup(t) => {
-                    wolf.body.vx = 0.0;
-                    *t += STEP;
-                    if *t >= WOLF_WINDUP {
-                        wolf.mood = Mood::Recover(0.0);
-                        if dx * wolf.facing > -12.0
-                            && dx.abs() < WOLF_REACH + 14.0
-                            && dy.abs() < 50.0
-                        {
-                            strikes.push(wolf.body.x);
-                        }
-                    }
-                }
-                Mood::Recover(t) => {
-                    wolf.body.vx = 0.0;
-                    *t += STEP;
-                    if *t >= WOLF_RECOVER {
-                        wolf.mood = Mood::Chase;
-                    }
-                }
-                Mood::Stunned(t) => {
-                    wolf.body.vx *= 0.96;
-                    *t -= STEP;
-                    if *t <= 0.0 {
-                        wolf.mood = Mood::Chase;
-                    }
-                }
-                Mood::Dead(t) => {
-                    wolf.body.vx *= 0.95;
-                    *t += STEP;
-                }
-            }
-            wolf.body.step(&self.level, STEP);
-        }
-        self.wolves
-            .retain(|w| !matches!(w.mood, Mood::Dead(t) if t > WOLF_CORPSE));
-
-        for from_x in strikes {
-            let side = if from_x > px { 1.0 } else { -1.0 };
-            if self.player.blocking && self.player.facing == side {
-                self.emit(Kind::Blocked, px + side * 18.0, py - 40.0);
-                for wolf in self.wolves.iter_mut().filter(|w| w.body.x == from_x) {
-                    wolf.mood = Mood::Stunned(0.7);
-                    wolf.body.vx = side * 150.0;
-                }
-            } else {
-                self.hurt_player(1, -side * 200.0, -180.0);
-            }
-        }
-    }
-
-    fn step_rock(&mut self) {
-        let px = self.player.body.x;
-        let rock = &mut self.rock;
-        rock.body.vx = -ROCK_SPEED;
-        rock.body.hop_if_blocked(&self.level, -1.0);
-        rock.body.step(&self.level, STEP);
-        rock.angle -= ROCK_SPEED * STEP / ROCK_RADIUS;
-        if rock.body.x < px - 700.0 || rock.body.x < -60.0 {
-            rock.body = Body::new(
-                px.max(200.0) + 900.0,
-                self.level.height() - TILE,
-                40.0,
-                40.0,
-            );
-        }
-        let (rx, ry) = (rock.body.x, rock.body.y - ROCK_RADIUS);
-        let b = &self.player.body;
-        let nearest_y = ry.clamp(b.y - b.h, b.y);
-        let nearest_x = rx.clamp(b.x - b.w / 2.0, b.x + b.w / 2.0);
-        if (rx - nearest_x).hypot(ry - nearest_y) < ROCK_RADIUS - 3.0 {
-            self.hurt_player(2, if rx > px { -230.0 } else { 230.0 }, -280.0);
-        }
-    }
-
-    fn touch_fire(&mut self) {
+    fn touch_hazards(&mut self) {
         let b = self.player.body;
         let row = tile_at(b.y - 1.0);
-        let burning = (tile_at(b.x - 8.0)..=tile_at(b.x + 8.0))
-            .any(|col| self.level.tile(col, row) == 'f' && b.y > row as f32 * TILE + 12.0);
-        if burning {
-            // Throw the player on in the direction of travel, never back and forth inside the fire.
-            self.hurt_player(1, self.player.facing * 130.0, -330.0);
-        }
-    }
-
-    fn hurt_player(&mut self, damage: i32, vx: f32, vy: f32) {
-        let p = &mut self.player;
-        if p.invulnerable > 0.0 || p.dead.is_some() {
-            return;
-        }
-        p.health = (p.health - damage).max(0);
-        p.invulnerable = INVULNERABLE;
-        p.hurt = 0.3;
-        p.attack = None;
-        p.blocking = false;
-        p.body.vx = vx;
-        p.body.vy = vy;
-        let (x, y) = (p.body.x, p.body.y - 35.0);
-        if p.health == 0 {
-            p.dead = Some(0.0);
-            self.emit(Kind::Dead, x, y);
-        } else {
-            self.emit(Kind::Hurt, x, y);
+        let touching = (tile_at(b.x - 8.0)..=tile_at(b.x + 8.0))
+            .any(|col| self.level.is_hazard(col, row) && b.y > row as f32 * TILE + 12.0);
+        if touching {
+            // Thrown on in the direction of travel, high enough to jump again on the way.
+            self.damage_player(1, self.player.facing * 130.0, -430.0);
         }
     }
 
     fn collect(&mut self) {
         let body = self.player.body;
-        let touching = |&(x, y): &(f32, f32)| body.overlaps_box(x + 4.0, y + 4.0, 24.0, 28.0);
-        let taken: Vec<_> = self.coins.iter().copied().filter(touching).collect();
-        self.coins.retain(|c| !touching(c));
-        for (x, y) in taken {
+        let touching = |&(x, y): &(f32, f32)| body.touches(x + 4.0, y + 4.0, 24.0, 28.0);
+        let take = |spots: &mut Vec<(f32, f32)>| {
+            let i = spots.iter().position(touching)?;
+            Some(spots.swap_remove(i))
+        };
+        if let Some((x, y)) = take(&mut self.coins) {
             self.coins_taken += 1;
-            self.emit(Kind::Coin, x + 16.0, y + 16.0);
+            self.score += 100;
+            self.emit(Kind::Coin, x + 16.0, y + 16.0, 0.0);
         }
-        // Hearts stay on the map until they are needed.
-        if self.player.health < MAX_HEALTH {
-            if let Some(i) = self.hearts.iter().position(touching) {
-                let (x, y) = self.hearts.remove(i);
-                self.player.health += 1;
-                self.emit(Kind::Heart, x + 16.0, y + 16.0);
+        if let Some((x, y)) = take(&mut self.scrolls) {
+            self.scrolls_taken += 1;
+            self.emit(Kind::Scroll, x + 16.0, y + 16.0, 0.0);
+        }
+        // Hearts and stars stay where they are until they are needed.
+        if self.player.health < self.player.max_health {
+            if let Some((x, y)) = take(&mut self.hearts) {
+                self.player.health = (self.player.health + 2).min(self.player.max_health);
+                self.emit(Kind::Heart, x + 16.0, y + 16.0, 0.0);
             }
+        }
+        if self.player.stars < MAX_STARS {
+            if let Some((x, y)) = take(&mut self.drops) {
+                self.player.stars = (self.player.stars + 3).min(MAX_STARS);
+                self.emit(Kind::Stars, x + 16.0, y + 16.0, 0.0);
+            }
+        }
+        let shrine = self.shrines.iter_mut().find(|(x, y, lit)| !lit && touching(&(*x, *y)));
+        if let Some((x, y, lit)) = shrine {
+            *lit = true;
+            let (x, y) = (*x + 16.0, *y + TILE);
+            self.respawn = (x, y);
+            self.player.health = self.player.max_health;
+            self.player.stars = self.player.stars.max(5);
+            self.emit(Kind::Shrine, x, y - 20.0, 0.0);
         }
     }
 }
