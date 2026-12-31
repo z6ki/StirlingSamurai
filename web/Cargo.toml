@@ -1,0 +1,24 @@
+[package]
+name = "stirling-samurai"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# The game rules have no dependencies, so `cargo test` runs without a browser.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+macroquad = { version = "0.4.16", features = ["audio"] }
+
+[features]
+# Lets a test page feed recorded buttons to the game.
+replay = []
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+# The level tests search through thousands of possible play-throughs.
+[profile.test]
+opt-level = 3

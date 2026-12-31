@@ -1,0 +1,3 @@
+# Functions supplied by the page's JavaScript are only known when the game loads.
+[target.wasm32-unknown-unknown]
+rustflags = ["-C", "link-arg=--allow-undefined"]

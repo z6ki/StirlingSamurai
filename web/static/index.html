@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Stirling Samurai</title>
+<meta name="claude:search" content="Stirling Samurai, a 2D pixel-art action platform game. Six levels with combos, dashes, parries, throwing stars, hidden scrolls and two bosses. Plays with a keyboard, a gamepad or on-screen touch buttons.">
+<meta name="description" content="A 2D samurai platform game that runs in the browser.">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<style>
+html, body { margin: 0; height: 100%; background: #0d0a14; overflow: hidden; overscroll-behavior: none }
+canvas { display: block; width: 100%; height: 100%; outline: none; touch-action: none; user-select: none; -webkit-user-select: none }
+#status { position: fixed; inset: 0; display: grid; place-items: center; padding: 24px; text-align: center; color: #faf0db; font: 20px/1.5 system-ui, sans-serif; pointer-events: none }
+</style>
+</head>
+<body>
+<canvas id="glcanvas" tabindex="1" aria-label="Stirling Samurai game"></canvas>
+<div id="status" role="status">Loading…</div>
+<script>
+// The bundle assigns this without declaring it, which strict mode rejects.
+var register_plugin;
+// Without streaming the game loads from any host, even one that mislabels .wasm files.
+WebAssembly.compileStreaming = undefined;
+// The sound library keeps its AudioContext private, so keep a copy to silence it in hidden tabs.
+{
+  const Original = window.AudioContext || window.webkitAudioContext;
+  let audio;
+  window.AudioContext = window.webkitAudioContext = class extends Original {
+    constructor(...options) { super(...options); audio = this; }
+  };
+  document.addEventListener('visibilitychange', () => {
+    if (audio) document.hidden ? audio.suspend() : audio.resume();
+  });
+}
+</script>
+<script src="mq_js_bundle.js"></script>
+<script>
+{
+  const canvas = document.getElementById('glcanvas');
+  const status = document.getElementById('status');
+  const KEY = 'stirling-samurai-save';
+
+  miniquad_add_plugin({
+    name: 'stirling_samurai',
+    register_plugin(imports) {
+      // Storage can be blocked, for example in private windows; the game works without it.
+      let saved = [];
+      try { saved = JSON.parse(localStorage.getItem(KEY)) || []; } catch {}
+      // Slot 2 is screen shake.
+      if (matchMedia('(prefers-reduced-motion: reduce)').matches) saved[2] ??= 0;
+      imports.env.save_get = slot => saved[slot] ?? 0xffffffff;
+      imports.env.save_set = (slot, value) => {
+        saved[slot] = value >>> 0;
+        try { localStorage.setItem(KEY, JSON.stringify(saved)); } catch {}
+      };
+      // Left, right, up, down, then the buttons for jump, dash, attack, throw, block, special and pause.
+      imports.env.gamepad_buttons = () => {
+        let bits = 0;
+        for (const pad of navigator.getGamepads?.() ?? []) {
+          if (!pad) continue;
+          const on = (...list) => list.some(i => pad.buttons[i]?.pressed);
+          const [x = 0, y = 0] = pad.axes;
+          [on(14) || x < -0.4, on(15) || x > 0.4, on(12) || y < -0.6, on(13) || y > 0.6,
+           on(0), on(1), on(2), on(3), on(4, 5), on(6, 7), on(9)].forEach((held, i) => { bits |= held << i; });
+        }
+        return bits;
+      };
+      imports.env.page_hidden = () => Number(document.hidden);
+      imports.env.touch_screen = () => Number(matchMedia('(pointer: coarse)').matches);
+      imports.env.game_ready = () => { status.remove(); canvas.focus(); };
+    },
+  });
+
+  addEventListener('keydown', event => {
+    if (event.code !== 'KeyF' || event.repeat || event.ctrlKey || event.metaKey) return;
+    const change = document.fullscreenElement
+      ? document.exitFullscreen()
+      : document.documentElement.requestFullscreen?.();
+    change?.catch(() => {});
+  });
+
+  if (document.createElement('canvas').getContext('webgl')) {
+    load('stirling-samurai.wasm');
+  } else {
+    status.textContent = 'This game needs a browser with WebGL.';
+  }
+}
+</script>
+</body>
+</html>

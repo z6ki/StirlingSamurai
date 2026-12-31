@@ -1,8 +1,8 @@
 # 🥷 Stirling Samurai – 2D Platformer Game
 
 **CSCU9N6 – Games Development Assignment**  
-**Language:** Java  
-**IDE:** Eclipse  
+**Original:** Java, Eclipse  
+**Browser version:** Rust and WebAssembly, in [`web/`](web/README.md)  
 
 ---
 
