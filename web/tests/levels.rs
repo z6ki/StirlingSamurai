@@ -16,6 +16,7 @@ fn moves() -> Vec<Vec<(f32, Input)>> {
         let leap = Input { jump_pressed: true, ..hold };
         let dash = Input { dash_pressed: true, ..hold };
         all.push(vec![(0.12, run)]);
+        all.push(vec![(0.12, run), (1.4, Input::default())]);
         all.push(vec![(0.12, Input { attack_pressed: true, ..run }), (0.4, Input::default())]);
         all.push(vec![(0.1, leap), (1.6, run)]);
         all.push(vec![(0.4, leap), (1.6, run)]);
@@ -45,7 +46,8 @@ fn moves() -> Vec<Vec<(f32, Input)>> {
 #[test]
 fn everything_can_be_reached_without_being_hurt() {
     let mut problems = Vec::new();
-    for number in 1..=LEVELS {
+    let only = std::env::var("LEVEL").ok().and_then(|n| n.parse::<usize>().ok());
+    for number in (1..=LEVELS).filter(|n| only.is_none_or(|o| o == *n)) {
         let mut start = World::new(number, Difficulty::Samurai);
         start.foes.clear();
         start.boss_down = true;
@@ -86,6 +88,9 @@ fn everything_can_be_reached_without_being_hurt() {
                 // Waiting for a moving platform, or having opened a wall, makes a place new again.
                 let moving = world.platforms.iter().any(|p| p.w > 40.0 && (p.x - b.x).abs() < 420.0);
                 let phase = if moving { (world.time * 1.3) as i32 % 9 } else { 0 };
+                let near = |x: f32| (x - b.x).abs() < 200.0;
+                let stormy = world.bolts.iter().any(|s| near(s.x)) || world.spikes.iter().any(|s| near(s.x));
+                let phase = if stormy { phase * 6 + (world.time * 2.0) as i32 % 6 } else { phase };
                 let closed = world.level.find(b'%').len();
                 let key = ((b.x / 24.0) as i32, (b.y / 16.0) as i32, phase, closed);
                 if b.grounded && world.player.health == health && !world.finished && seen.insert(key) {
@@ -164,6 +169,24 @@ fn win(number: usize, difficulty: Difficulty) -> (World, Vec<Input>) {
         let b = w.player.body;
         let place = ((b.x / 32.0) as i32, ((b.y - 2.0) / 32.0) as i32);
         let mut left = far.get(&place).copied().unwrap_or(500) as f32 * 32.0;
+        // Inside a sealed stretch only its enemies matter.
+        if let Some(seal) = w.seals.first() {
+            left += 6000.0 * w.seals.len() as f32;
+            if place.0 >= seal.from {
+                let group = || w.foes.iter().filter(|f| seal.holds(f));
+                let steps = |x: f32, y: f32| {
+                    let place = ((x / 32.0) as i32, ((y - 2.0) / 32.0) as i32);
+                    far.get(&place).copied().unwrap_or(500) as f32 * 32.0
+                };
+                let near =
+                    |f: &Foe| (steps(f.body.x, f.body.y) - steps(b.x, b.y)).abs().max((f.body.x - b.x).abs());
+                left = 6000.0 * w.seals.len() as f32 - 2500.0
+                    + (0..16).filter_map(|row| far.get(&(seal.from, row))).min().copied().unwrap_or(0) as f32
+                        * 32.0
+                    + group().map(|f| f.health as f32 * 100.0).sum::<f32>()
+                    + group().map(near).fold(900.0, f32::min) * 0.8;
+            }
+        }
         if let Some(boss) = w.boss() {
             left += boss.health as f32 * 90.0;
             if w.boss_awake {
@@ -227,17 +250,19 @@ fn win(number: usize, difficulty: Difficulty) -> (World, Vec<Input>) {
             .collect();
     }
     let best = &beam[0].0;
-    panic!(
-        "level {number}: stuck at column {}, row {}",
-        best.player.body.x / 32.0,
-        best.player.body.y / 32.0
-    );
+    let place = |b: &stirling_samurai::body::Body| (b.x / 32.0, b.y / 32.0);
+    let near = |f: &&Foe| f.alive() && (f.body.x - best.player.body.x).abs() < 900.0;
+    let foes: Vec<_> =
+        best.foes.iter().filter(near).map(|f| (f.breed, f.health, place(&f.body), f.mood)).collect();
+    panic!("level {number}: stuck at {:.1?} with {foes:.1?} near", place(&best.player.body));
 }
 
 #[test]
 fn every_level_can_be_won_with_enemies_on() {
     let results: Vec<String> = std::thread::scope(|s| {
+        let only = std::env::var("LEVEL").ok().and_then(|n| n.parse::<usize>().ok());
         let runs: Vec<_> = (1..=LEVELS)
+            .filter(move |n| only.is_none_or(|o| o == *n))
             .flat_map(|n| [(n, Difficulty::Samurai), (n, Difficulty::Master)])
             .map(|(n, d)| {
                 s.spawn(move || {

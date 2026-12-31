@@ -3,12 +3,17 @@
 pub use crate::body::STEP;
 use crate::body::{Body, Platform, Ride};
 pub use crate::foes::{Attack, Breed, Foe, Mood, CORPSE};
-use crate::level::{tile_at, Level, INFO, TILE};
+use crate::level::{tile_at, Level, INFO, SCROLLS, TILE};
 pub use crate::player::{Player, COMBO, DASH_TIME, DEATH_TIME, FULL_FOCUS, MAX_STARS, SPECIAL_TIME};
 
 const ROCK_SPEED: f32 = 150.0;
 pub const ROCK_RADIUS: f32 = 20.0;
 const ROCK_EVERY: f32 = 2.8;
+const BOLT_EVERY: f32 = 3.0;
+pub const BOLT_WARNING: f32 = 0.9;
+pub const BOLT_TIME: f32 = 0.2;
+pub const LOOSE_TIME: f32 = 0.3;
+const SPIKE_BACK: f32 = 3.5;
 
 #[derive(Default, Clone, Copy, PartialEq, Debug)]
 pub struct Input {
@@ -82,6 +87,9 @@ pub enum Kind {
     Smash,
     RockLand,
     BossWakes,
+    SealOpens,
+    Loose,
+    Bolt,
 }
 
 /// Something the renderer should show or play, and where it happened.
@@ -140,6 +148,46 @@ impl Shot {
     }
 }
 
+/// A stretch of ground that lets nobody on until its enemies are beaten.
+#[derive(Clone)]
+pub struct Seal {
+    pub col: i32,
+    pub from: i32,
+    pub left: usize,
+}
+
+impl Seal {
+    pub fn holds(&self, foe: &Foe) -> bool {
+        foe.alive() && (self.from..self.col).contains(&foe.home_column())
+    }
+}
+
+/// A stalactite that comes down on whoever passes below.
+#[derive(Clone)]
+pub struct Spike {
+    pub x: f32,
+    pub y: f32,
+    home: f32,
+    vy: f32,
+    /// Seconds since it came loose.
+    pub loose: Option<f32>,
+}
+
+impl Spike {
+    pub fn whole(&self) -> bool {
+        self.loose.is_none_or(|t| t < LOOSE_TIME) || self.vy > 0.0
+    }
+}
+
+/// A place that lightning strikes again and again.
+#[derive(Clone)]
+pub struct Bolt {
+    pub x: f32,
+    pub ground: f32,
+    /// Seconds until it strikes; below zero while it does.
+    pub wait: f32,
+}
+
 #[derive(Clone)]
 pub struct Rock {
     pub body: Body,
@@ -157,6 +205,9 @@ pub struct World {
     pub shots: Vec<Shot>,
     pub rocks: Vec<Rock>,
     pub platforms: Vec<Platform>,
+    pub seals: Vec<Seal>,
+    pub spikes: Vec<Spike>,
+    pub bolts: Vec<Bolt>,
     pub coins: Vec<(f32, f32)>,
     pub hearts: Vec<(f32, f32)>,
     pub scrolls: Vec<(f32, f32)>,
@@ -171,7 +222,10 @@ pub struct World {
     pub coins_total: usize,
     pub foes_total: usize,
     pub coins_taken: usize,
-    pub scrolls_taken: usize,
+    /// One bit for each scroll picked up, in level order.
+    pub scrolls_taken: u32,
+    /// The scroll just picked up, until the app shows its text.
+    pub reading: Option<usize>,
     pub slain: usize,
     pub score: u32,
     pub deaths: u32,
@@ -187,6 +241,7 @@ pub struct World {
     pub(crate) arena_wall: i32,
     pub(crate) arena_floor: i32,
     launchers: Vec<(f32, f32, f32)>,
+    scroll_spots: Vec<(f32, f32)>,
     respawn: (f32, f32),
     seed: u32,
 }
@@ -200,7 +255,7 @@ impl World {
         let start = level.find(b'P')[0];
         let player = Player::new(start.0, start.1, difficulty.health());
         let mut foes = Vec::new();
-        for tile in *b"wrntcB" {
+        for tile in *b"wrntcsB" {
             let breed = Breed::from_tile(tile, number).expect("enemy tile");
             foes.extend(level.find(tile).into_iter().map(|(col, row)| Foe::at_tile(breed, col, row)));
         }
@@ -216,6 +271,30 @@ impl World {
         let arena =
             level.find(b'A').first().map(|a| (a.0 as f32 * TILE, wall.expect("arena end").0 as f32 * TILE));
         let coins = spots(b'g');
+        let mut columns: Vec<i32> = level.find(b'|').into_iter().map(|c| c.0).collect();
+        columns.dedup();
+        let starts: Vec<i32> = level.find(b'<').into_iter().map(|c| c.0).collect();
+        let seals = columns
+            .into_iter()
+            .map(|col| {
+                let from = *starts.iter().rfind(|c| **c < col).expect("start of the sealed stretch");
+                Seal { col, from, left: usize::MAX }
+            })
+            .collect();
+        let spikes = spots(b'v')
+            .into_iter()
+            .map(|(x, y)| Spike { x: x + 16.0, y, home: y, vy: 0.0, loose: None })
+            .collect();
+        let bolts = level
+            .find(b'!')
+            .into_iter()
+            .enumerate()
+            .map(|(i, (col, row))| Bolt {
+                x: (col as f32 + 0.5) * TILE,
+                ground: (row + 1) as f32 * TILE,
+                wait: 1.0 + (i % 3) as f32 * BOLT_EVERY / 3.0,
+            })
+            .collect();
         Self {
             number,
             difficulty,
@@ -226,6 +305,9 @@ impl World {
             shots: Vec::new(),
             rocks: Vec::new(),
             platforms,
+            seals,
+            spikes,
+            bolts,
             coins_total: coins.len(),
             coins,
             hearts: spots(b'h'),
@@ -239,6 +321,8 @@ impl World {
             boss_down: false,
             coins_taken: 0,
             scrolls_taken: 0,
+            reading: None,
+            scroll_spots: spots(b'S'),
             slain: 0,
             score: 0,
             deaths: 0,
@@ -273,7 +357,10 @@ impl World {
         self.step_player(input);
         self.wake_boss();
         self.step_foes();
+        self.open_seals();
         self.step_rocks();
+        self.step_spikes();
+        self.step_bolts();
         self.step_shots();
         if self.player.alive() {
             self.collect();
@@ -317,7 +404,7 @@ impl World {
             + quick as u32
             + (coins >= 0.8) as u32
             + (slain >= 0.8) as u32
-            + (self.scrolls_taken == 3) as u32;
+            + (self.scrolls_found() == SCROLLS) as u32;
         match marks {
             6 => 'S',
             4..=5 => 'A',
@@ -326,9 +413,13 @@ impl World {
         }
     }
 
+    pub fn scrolls_found(&self) -> usize {
+        self.scrolls_taken.count_ones() as usize
+    }
+
     pub fn final_score(&self) -> u32 {
         let spare = (INFO[self.number - 1].par * 1.5 - self.time).max(0.0) as u32;
-        let bonus = self.player.health as u32 * 100 + spare * 20 + self.scrolls_taken as u32 * 500;
+        let bonus = self.player.health as u32 * 100 + spare * 20 + self.scrolls_found() as u32 * 500;
         (self.score + bonus).saturating_sub(self.deaths * 500)
     }
 
@@ -357,6 +448,77 @@ impl World {
             self.boss_awake = true;
             let (x, y) = self.boss().map_or((0.0, 0.0), |b| (b.body.x, b.body.middle()));
             self.emit(Kind::BossWakes, x, y, 0.0);
+        }
+    }
+
+    fn open_seals(&mut self) {
+        for i in 0..self.seals.len() {
+            let seal = &self.seals[i];
+            let left = self.foes.iter().filter(|f| seal.holds(f)).count();
+            self.seals[i].left = left;
+            if left == 0 {
+                let col = self.seals[i].col;
+                for row in
+                    (0..self.level.rows).filter(|&r| self.level.tile(col, r) == b'|').collect::<Vec<_>>()
+                {
+                    self.level.clear(col, row);
+                }
+                let y = self.player.body.middle();
+                self.emit(Kind::SealOpens, (col as f32 + 0.5) * TILE, y, 0.0);
+            }
+        }
+        self.seals.retain(|s| s.left > 0);
+    }
+
+    fn step_spikes(&mut self) {
+        let body = self.player.body;
+        for i in 0..self.spikes.len() {
+            let s = &mut self.spikes[i];
+            let Some(t) = &mut s.loose else {
+                let below = body.y > s.y && body.y - s.y < 11.0 * TILE;
+                if below && (body.x - s.x).abs() < 44.0 && self.player.alive() {
+                    s.loose = Some(0.0);
+                    let (x, y) = (s.x, s.y);
+                    self.emit(Kind::Loose, x, y, 0.0);
+                }
+                continue;
+            };
+            *t += STEP;
+            if *t > SPIKE_BACK {
+                *s = Spike { y: s.home, vy: 0.0, loose: None, ..*s };
+            } else if *t >= LOOSE_TIME && *t - STEP < LOOSE_TIME {
+                s.vy = 60.0;
+            } else if s.vy > 0.0 {
+                s.vy = (s.vy + 1500.0 * STEP).min(640.0);
+                s.y += s.vy * STEP;
+                let (x, y) = (s.x, s.y);
+                let landed = self.level.is_floor(tile_at(x), tile_at(y + 26.0)) || y > self.level.height();
+                if landed {
+                    s.vy = 0.0;
+                    self.emit(Kind::Smash, x, y + 20.0, 0.0);
+                } else if body.touches(x - 8.0, y, 16.0, 26.0) {
+                    self.damage_player(1, if body.x < x { -150.0 } else { 150.0 }, -120.0);
+                }
+            }
+        }
+    }
+
+    fn step_bolts(&mut self) {
+        let body = self.player.body;
+        for i in 0..self.bolts.len() {
+            let b = &mut self.bolts[i];
+            let before = b.wait;
+            b.wait -= STEP;
+            if b.wait < -BOLT_TIME {
+                b.wait += BOLT_EVERY;
+            }
+            let (x, ground, wait) = (b.x, b.ground, b.wait);
+            if before > 0.0 && wait <= 0.0 {
+                self.emit(Kind::Bolt, x, ground, 0.0);
+            }
+            if wait <= 0.0 && body.y > 0.0 && body.touches(x - 14.0, -200.0, 28.0, ground + 200.0) {
+                self.damage_player(2, if body.x < x { -190.0 } else { 190.0 }, -230.0);
+            }
         }
     }
 
@@ -478,7 +640,9 @@ impl World {
             self.emit(Kind::Coin, x + 16.0, y + 16.0, 0.0);
         }
         if let Some((x, y)) = take(&mut self.scrolls) {
-            self.scrolls_taken += 1;
+            let place = self.scroll_spots.iter().position(|s| *s == (x, y)).unwrap_or(0);
+            self.scrolls_taken |= 1 << place;
+            self.reading = Some(place);
             self.emit(Kind::Scroll, x + 16.0, y + 16.0, 0.0);
         }
         // Hearts and stars stay where they are until they are needed.

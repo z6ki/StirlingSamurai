@@ -101,27 +101,39 @@ impl<'a> View<'a> {
         draw_rectangle(f.right(), 0.0, sw - f.right() + 1.0, sh, INK);
     }
 
+    /// The size letters are made at, and how much they are then stretched, for a size in game
+    /// pixels. The library itself allows for sharper displays. Few sizes, because every new one
+    /// adds to the font's texture and sends all of it to the graphics card again.
+    fn letters(&self, size: f32) -> (u16, f32) {
+        let wanted = size * self.scale;
+        let step = if wanted < 32.0 { 2.0 } else { 8.0 };
+        let largest = (72.0 / screen_dpi_scale()).max(16.0);
+        let made = ((wanted / step).round() * step).clamp(2.0, largest).floor();
+        (made as u16, wanted / made)
+    }
+
+    /// Makes the letters used in play ahead of time, so that no fight waits for them.
+    pub fn prepare_letters(&self) {
+        let all: String = (' '..='~').collect();
+        for size in 16..=30 {
+            self.measure(&all, size as f32);
+        }
+    }
+
     pub fn measure(&self, text: &str, size: f32) -> f32 {
-        let dpi = screen_dpi_scale();
-        let wanted = size * self.scale * dpi;
-        let font_size = ((wanted / 2.0).round() * 2.0).max(2.0);
-        measure_text(text, Some(&self.assets.font), font_size as u16, wanted / font_size / dpi).width
-            / self.scale
+        let (made, stretch) = self.letters(size);
+        measure_text(text, Some(&self.assets.font), made, stretch).width / self.scale
     }
 
     /// Text with its baseline at a screen position. `size` is in game pixels.
     pub fn text_at(&self, text: &str, at: Vec2, size: f32, color: Color) {
-        // Drawn at the display's real resolution so that letters stay sharp.
-        let dpi = screen_dpi_scale();
-        // Even sizes only: every new size adds to the font's texture.
-        let wanted = size * self.scale * dpi;
-        let font_size = ((wanted / 2.0).round() * 2.0).max(2.0);
+        let (made, stretch) = self.letters(size);
         let offset = (size * self.scale * 0.06).max(1.0);
         for (shift, color) in [(offset, fade(INK, color.a * 0.8)), (0.0, color)] {
             let params = TextParams {
                 font: Some(&self.assets.font),
-                font_size: font_size as u16,
-                font_scale: wanted / font_size / dpi,
+                font_size: made,
+                font_scale: stretch,
                 color,
                 ..Default::default()
             };
@@ -139,6 +151,21 @@ impl<'a> View<'a> {
 
     pub fn centred(&self, text: &str, x: f32, y: f32, size: f32, color: Color) {
         self.left(text, x - self.measure(text, size) / 2.0, y, size, color);
+    }
+
+    /// Breaks text into lines no wider than `width`.
+    pub fn wrap(&self, text: &str, size: f32, width: f32) -> Vec<String> {
+        let mut lines = vec![String::new()];
+        for word in text.split(' ') {
+            let line = lines.last_mut().expect("line");
+            let longer = if line.is_empty() { word.to_string() } else { format!("{line} {word}") };
+            if line.is_empty() || self.measure(&longer, size) <= width {
+                *line = longer;
+            } else {
+                lines.push(word.to_string());
+            }
+        }
+        lines
     }
 
     pub fn title(&self, text: &str, y: f32) {

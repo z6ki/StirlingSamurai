@@ -10,7 +10,9 @@ pub enum Breed {
     Ronin,
     Thrower,
     Crow,
+    Spearman,
     Alpha,
+    Captain,
     Shogun,
 }
 
@@ -31,7 +33,9 @@ impl Breed {
             b'n' => Self::Ronin,
             b't' => Self::Thrower,
             b'c' => Self::Crow,
-            b'B' if level < 6 => Self::Alpha,
+            b's' => Self::Spearman,
+            b'B' if level < 4 => Self::Alpha,
+            b'B' if level < 7 => Self::Captain,
             b'B' => Self::Shogun,
             _ => return None,
         })
@@ -39,24 +43,27 @@ impl Breed {
 
     fn nature(self) -> Nature {
         let (health, speed, size, sight, reach, score) = match self {
-            Self::Wolf => (3, 90.0, (38.0, 58.0), 300.0, 48.0, 250),
-            Self::RedWolf => (3, 140.0, (42.0, 56.0), 340.0, 48.0, 350),
+            Self::Wolf => (3, 90.0, (46.0, 42.0), 300.0, 48.0, 250),
+            Self::RedWolf => (3, 140.0, (46.0, 42.0), 340.0, 48.0, 350),
             Self::Ronin => (5, 105.0, (26.0, 56.0), 330.0, 62.0, 450),
             Self::Thrower => (3, 80.0, (26.0, 56.0), 380.0, 330.0, 400),
             Self::Crow => (1, 230.0, (26.0, 20.0), 260.0, 0.0, 200),
-            Self::Alpha => (40, 130.0, (62.0, 88.0), 2000.0, 78.0, 3000),
-            Self::Shogun => (60, 150.0, (40.0, 86.0), 2000.0, 96.0, 6000),
+            Self::Spearman => (4, 85.0, (26.0, 56.0), 360.0, 104.0, 450),
+            Self::Alpha => (100, 135.0, (92.0, 78.0), 2000.0, 84.0, 3000),
+            Self::Captain => (72, 105.0, (46.0, 86.0), 2000.0, 128.0, 4500),
+            Self::Shogun => (84, 150.0, (40.0, 86.0), 2000.0, 96.0, 6000),
         };
         Nature { health, speed, size, sight, reach, score }
     }
 
     pub fn is_boss(self) -> bool {
-        matches!(self, Self::Alpha | Self::Shogun)
+        matches!(self, Self::Alpha | Self::Captain | Self::Shogun)
     }
 
     pub fn name(self) -> &'static str {
         match self {
             Self::Alpha => "Okami, the Pack Mother",
+            Self::Captain => "Goro, the Gatekeeper",
             Self::Shogun => "Kage, the Fallen Shogun",
             _ => "",
         }
@@ -68,6 +75,7 @@ pub enum Attack {
     Claw,
     Pounce,
     Slash,
+    Thrust,
     Throw,
     Dive,
     Rush,
@@ -90,6 +98,7 @@ impl Attack {
             Self::Claw => (0.42, 0.12, 0.65, false),
             Self::Pounce => (0.45, 0.60, 0.70, false),
             Self::Slash => (0.40, 0.14, 0.60, false),
+            Self::Thrust => (0.50, 0.16, 0.75, false),
             Self::Throw => (0.45, 0.10, 0.95, false),
             Self::Dive => (0.35, 0.90, 0.80, false),
             Self::Rush => (0.60, 0.32, 0.90, true),
@@ -116,6 +125,8 @@ pub enum Mood {
 pub const CORPSE: f32 = 1.6;
 const PARRY_STUN: f32 = 1.5;
 const MAX_PACK: usize = 2;
+/// Damage a boss takes while stunned before it shakes the stun off.
+const BOSS_PATIENCE: i32 = 6;
 
 #[derive(Clone)]
 pub struct Foe {
@@ -139,6 +150,10 @@ pub struct Foe {
     last_attack: Option<Attack>,
     aim: (f32, f32),
     summoned: bool,
+    /// Damage taken during this stun.
+    beaten: i32,
+    /// Attacks made in a row without a rest.
+    chain: u32,
 }
 
 impl Foe {
@@ -163,6 +178,8 @@ impl Foe {
             last_attack: None,
             aim: (0.0, 0.0),
             summoned: false,
+            beaten: 0,
+            chain: 0,
             body,
         }
     }
@@ -180,11 +197,26 @@ impl Foe {
         self.t = 0.0;
         self.landed_hit = false;
         self.volley = 0;
+        self.beaten = 0;
     }
 
     /// Full health and back home, for when the player returns to a shrine.
     pub(crate) fn reset(&mut self) {
         *self = Self::new(self.breed, Body::new(self.home.0, self.home.1, 0.0, 0.0));
+    }
+
+    /// Column it started in. Summoned foes belong to no seal.
+    pub(crate) fn home_column(&self) -> i32 {
+        if self.summoned {
+            i32::MIN
+        } else {
+            crate::level::tile_at(self.home.0)
+        }
+    }
+
+    /// The gatekeeper stops every blow from the front unless he is busy.
+    pub fn holds_guard(&self) -> bool {
+        self.breed == Breed::Captain && matches!(self.mood, Mood::Idle | Mood::Chase | Mood::Guard)
     }
 
     pub(crate) fn is_summoned(&self) -> bool {
@@ -315,7 +347,9 @@ impl World {
         }
         // Standing above a nearby player, keep walking to drop off the edge.
         let above = dy >= 50.0 && dx.abs() < 90.0 && foe.breed != Breed::Crow;
-        if dx.abs() > 8.0 && !above {
+        // The gatekeeper turns slowly, so a dash gets behind him.
+        let turning = foe.breed == Breed::Captain && toward != foe.facing && foe.t % 0.7 < 0.7 - STEP;
+        if dx.abs() > 8.0 && !above && !turning {
             foe.facing = toward;
         }
         if foe.rest == 0.0 && (foe.body.grounded || foe.breed == Breed::Crow) {
@@ -367,6 +401,7 @@ impl World {
                     .then_some(Attack::Pounce)
             }
             Breed::Ronin => near.then_some(Attack::Slash),
+            Breed::Spearman => near.then_some(Attack::Thrust),
             Breed::Thrower => (dy.abs() < 120.0 && far < nature.reach).then_some(Attack::Throw),
             Breed::Crow => (far < 190.0 && dy > 20.0).then_some(Attack::Dive),
             Breed::Alpha => {
@@ -378,6 +413,16 @@ impl World {
                     Some(Attack::Claw)
                 } else if far > 120.0 && self.chance(0.02) {
                     Some(if self.chance(0.4) { Attack::Rush } else { Attack::Leap })
+                } else {
+                    None
+                }
+            }
+            Breed::Captain if foe.facing != dx.signum() => None,
+            Breed::Captain => {
+                if near {
+                    Some(if self.chance(0.72) { Attack::Thrust } else { Attack::Leap })
+                } else if far > 170.0 && self.chance(0.015) {
+                    Some(if self.chance(0.5) { Attack::Rush } else { Attack::Leap })
                 } else {
                     None
                 }
@@ -411,6 +456,7 @@ impl World {
             Attack::Slash => {
                 foe.body.vx = foe.facing * if foe.breed == Breed::Shogun { 210.0 } else { 130.0 }
             }
+            Attack::Thrust => foe.body.vx = foe.facing * 110.0,
             Attack::Pounce => {
                 foe.body.vx = foe.facing * (dx.abs() * 2.1).clamp(200.0, 400.0);
                 foe.body.vy = -350.0;
@@ -448,7 +494,7 @@ impl World {
         let reach = foe.breed.nature().reach;
         let b = foe.body;
         match attack {
-            Attack::Claw | Attack::Slash => {
+            Attack::Claw | Attack::Slash | Attack::Thrust => {
                 let left = if foe.facing > 0.0 { b.x - 10.0 } else { b.x + 10.0 - reach - 8.0 };
                 self.try_hit(foe, 1, timing.heavy, (left, b.y - b.h, reach + 8.0, b.h));
                 if done && attack == Attack::Slash && foe.breed == Breed::Shogun {
@@ -462,6 +508,19 @@ impl World {
                         foe.facing = if dx < 0.0 { -1.0 } else { 1.0 };
                         return;
                     }
+                }
+                // Okami bites in pairs, and in threes once she is angry. Goro thrusts again.
+                let most = match foe.breed {
+                    Breed::Alpha => 1 + foe.enraged as u32,
+                    Breed::Captain => foe.enraged as u32,
+                    _ => 0,
+                };
+                if done && foe.chain < most && dx.abs() < reach * 1.6 {
+                    foe.chain += 1;
+                    foe.enter(Mood::Windup(attack));
+                    foe.t = attack.timing().windup * 0.45;
+                    foe.facing = if dx < 0.0 { -1.0 } else { 1.0 };
+                    return;
                 }
             }
             Attack::Pounce => {
@@ -504,6 +563,7 @@ impl World {
             Attack::Howl => {}
         }
         if done && matches!(foe.mood, Mood::Strike(_)) {
+            foe.chain = 0;
             foe.enter(Mood::Recover(attack));
         }
     }
@@ -546,7 +606,8 @@ impl World {
         let mut foe = self.foes[i].clone();
         let (x, y) = (foe.body.x, foe.body.middle());
         let facing_blow = foe.facing != dir;
-        if foe.mood == Mood::Guard && facing_blow && !finisher {
+        let guarded = foe.mood == Mood::Guard && !finisher || foe.holds_guard() && !special;
+        if guarded && facing_blow {
             foe.body.vx = dir * 60.0;
             self.emit(Kind::Blocked, x - dir * 14.0, y, dir);
             self.foes[i] = foe;
@@ -568,6 +629,12 @@ impl World {
             self.emit(if finisher || stunned { Kind::HeavyHit } else { Kind::Hit }, x, y, dir);
             self.numbers.push((x, y - 20.0, damage));
             if foe.breed.is_boss() {
+                foe.beaten += damage;
+                if stunned && foe.beaten >= BOSS_PATIENCE {
+                    foe.rest = 0.15;
+                    foe.enter(Mood::Chase);
+                    foe.body.vx = dir * 200.0;
+                }
                 if !foe.enraged && foe.health * 2 <= foe.max_health {
                     foe.enraged = true;
                     foe.rest = 0.5;

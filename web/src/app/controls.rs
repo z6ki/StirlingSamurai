@@ -77,6 +77,106 @@ pub enum Device {
     Touch,
 }
 
+/// What a key can do, in the order the settings list them.
+pub const ACTIONS: [&str; 8] =
+    ["Run left", "Run right", "Jump", "Attack", "Block", "Throw a star", "Dash", "Spirit slash"];
+
+/// Keys that can be chosen, and what to call them. A key is saved as its place in this list, so new
+/// ones go at the end. Enter, Escape, P, M and F always keep their own jobs. Ctrl, Alt, Tab, slash
+/// and quote are left out because browsers act on them.
+#[rustfmt::skip]
+const NAMES: [(KeyCode, &str); 51] = {
+    use KeyCode::*;
+    [
+        (A, "A"), (B, "B"), (C, "C"), (D, "D"), (E, "E"), (G, "G"), (H, "H"), (I, "I"), (J, "J"),
+        (K, "K"), (L, "L"), (N, "N"), (O, "O"), (Q, "Q"), (R, "R"), (S, "S"), (T, "T"), (U, "U"),
+        (V, "V"), (W, "W"), (X, "X"), (Y, "Y"), (Z, "Z"), (Key0, "0"), (Key1, "1"), (Key2, "2"),
+        (Key3, "3"), (Key4, "4"), (Key5, "5"), (Key6, "6"), (Key7, "7"), (Key8, "8"), (Key9, "9"),
+        (Left, "Left"), (Right, "Right"), (Up, "Up"), (Down, "Down"), (Space, "Space"),
+        (LeftShift, "Shift"), (RightShift, "Right Shift"), (Comma, "Comma"), (Period, "Period"),
+        (Semicolon, "Semicolon"),
+        (Kp0, "Pad 0"), (Kp1, "Pad 1"), (Kp2, "Pad 2"), (Kp3, "Pad 3"), (Kp4, "Pad 4"),
+        (Kp5, "Pad 5"), (Kp6, "Pad 6"), (KpEnter, "Pad Enter"),
+    ]
+};
+
+pub const CHOICES: usize = 3;
+
+/// The keys of each action: for the left hand on WASD, for the right hand on the arrows, and a spare.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Keys([[Option<KeyCode>; CHOICES]; ACTIONS.len()]);
+
+impl Default for Keys {
+    fn default() -> Self {
+        use KeyCode::*;
+        Self([
+            [Some(A), Some(Left), None],
+            [Some(D), Some(Right), None],
+            [Some(W), Some(Up), Some(Space)],
+            [Some(J), Some(X), None],
+            [Some(K), Some(C), None],
+            [Some(L), Some(V), None],
+            [Some(LeftShift), Some(Z), Some(RightShift)],
+            [Some(E), Some(B), None],
+        ])
+    }
+}
+
+impl Keys {
+    /// 0 stands for an empty place.
+    pub fn load(get: impl Fn(usize) -> Option<u32>) -> Self {
+        let mut keys = Self::default();
+        for (i, key) in keys.0.iter_mut().flatten().enumerate() {
+            if let Some(saved) = get(i) {
+                *key = (saved as usize).checked_sub(1).and_then(|n| NAMES.get(n)).map(|n| n.0);
+            }
+        }
+        keys
+    }
+
+    pub fn store(&self, mut set: impl FnMut(usize, u32)) {
+        for (i, key) in self.0.iter().flatten().enumerate() {
+            let place = NAMES.iter().position(|n| Some(n.0) == *key);
+            set(i, place.map_or(0, |n| n as u32 + 1));
+        }
+    }
+
+    pub fn name(&self, action: usize, choice: usize) -> &'static str {
+        NAMES.iter().find(|n| Some(n.0) == self.0[action][choice]).map_or("", |n| n.1)
+    }
+
+    /// Puts a key in a place. Whoever had that key gets the old one in return. Returns false when the
+    /// key cannot be used.
+    pub fn choose(&mut self, action: usize, choice: usize, key: KeyCode) -> bool {
+        if NAMES.iter().all(|n| n.0 != key) {
+            return false;
+        }
+        let old = self.0[action][choice];
+        let owner = self.0.iter().position(|keys| keys.contains(&Some(key)));
+        if let Some(owner) = owner {
+            let alone = self.0[owner].iter().flatten().count() == 1;
+            if owner != action && alone && old.is_none() {
+                return false;
+            }
+            for place in &mut self.0[owner] {
+                if *place == Some(key) {
+                    *place = old;
+                }
+            }
+        }
+        self.0[action][choice] = Some(key);
+        true
+    }
+
+    fn down(&self, action: usize) -> bool {
+        self.0[action].iter().flatten().any(|k| is_key_down(*k))
+    }
+
+    fn hit(&self, action: usize) -> bool {
+        self.0[action].iter().flatten().any(|k| is_key_pressed(*k))
+    }
+}
+
 /// Menu input for one frame.
 #[derive(Default, Clone, Copy)]
 pub struct Nav {
@@ -103,6 +203,11 @@ pub struct Controls {
     pub pause: bool,
     pub mute: bool,
     pub device: Device,
+    /// Any key pressed in this frame.
+    pub typed: Option<KeyCode>,
+    keys: Keys,
+    /// Which of the first two columns of keys was used last, for the hints.
+    hand: usize,
     held: Vec<Button>,
     pad: u32,
     mouse: Vec2,
@@ -118,6 +223,9 @@ impl Controls {
             pause: false,
             mute: false,
             device: if touch { Device::Touch } else { Device::Keyboard },
+            typed: None,
+            keys: Keys::default(),
+            hand: 0,
             held: Vec::new(),
             pad: 0,
             mouse: Vec2::ZERO,
@@ -134,15 +242,33 @@ impl Controls {
 
     /// Puts this device's button names into a hint.
     pub fn explain(&self, text: &str) -> String {
-        let names = match self.device {
-            Device::Keyboard => ["Arrows", "Up or Space", "A", "Shift", "S", "D", "W"],
-            Device::Gamepad => ["Stick", "A", "X", "B", "Y", "a shoulder button", "a trigger"],
-            Device::Touch => ["Arrows", "JUMP", "HIT", "DASH", "STAR", "BLOCK", "SPIRIT"],
+        let key = |action: usize| {
+            let own = self.keys.name(action, self.hand);
+            if own.is_empty() {
+                (0..CHOICES).map(|c| self.keys.name(action, c)).find(|n| !n.is_empty()).unwrap_or("")
+            } else {
+                own
+            }
+        };
+        let names: [String; 7] = match self.device {
+            Device::Keyboard => {
+                let run = match (key(0), key(1)) {
+                    ("Left", "Right") => "Left and Right arrows".to_string(),
+                    (left, right) => format!("{left} and {right}"),
+                };
+                let spare = self.keys.name(2, 2);
+                let jump = if spare.is_empty() { key(2).into() } else { format!("{} or {spare}", key(2)) };
+                [run, jump, key(3).into(), key(6).into(), key(5).into(), key(4).into(), key(7).into()]
+            }
+            Device::Gamepad => {
+                ["Stick", "A", "X", "B", "Y", "a shoulder button", "a trigger"].map(String::from)
+            }
+            Device::Touch => ["Arrows", "JUMP", "HIT", "DASH", "STAR", "BLOCK", "SPIRIT"].map(String::from),
         };
         ["{move}", "{jump}", "{attack}", "{dash}", "{throw}", "{block}", "{special}"]
             .iter()
             .zip(names)
-            .fold(text.to_string(), |text, (from, to)| text.replace(from, to))
+            .fold(text.to_string(), |text, (from, to)| text.replace(from, &to))
     }
 
     fn touched(&self) -> Vec<Button> {
@@ -162,7 +288,9 @@ impl Controls {
             .collect()
     }
 
-    pub fn read(&mut self, playing: bool) {
+    pub fn read(&mut self, playing: bool, keys: &Keys) {
+        self.keys = *keys;
+        self.typed = get_last_key_pressed();
         let tap = touches()
             .iter()
             .find(|t| t.phase == TouchPhase::Started)
@@ -176,30 +304,32 @@ impl Controls {
             self.device = Device::Touch;
         } else if self.pad != pad_before {
             self.device = Device::Gamepad;
-        } else if get_last_key_pressed().is_some() {
+        } else if self.typed.is_some() {
             self.device = Device::Keyboard;
+            for hand in 0..2 {
+                if keys.0.iter().any(|k| k[hand].is_some_and(is_key_pressed)) {
+                    self.hand = hand;
+                }
+            }
         }
 
         let pad = self.pad;
         let fresh = |b: Button| self.held.contains(&b) && !before.contains(&b);
         let held = |b: Button| self.held.contains(&b);
         let pressed = |bit: u32| pad & bit != 0 && pad_before & bit == 0;
-        let down = |keys: &[KeyCode]| keys.iter().any(|k| is_key_down(*k));
         let hit = |keys: &[KeyCode]| keys.iter().any(|k| is_key_pressed(*k));
 
         use KeyCode::*;
-        let jump = [Up, Space, Z];
-        let dash = [LeftShift, RightShift, Q];
         self.input = Input {
-            left: down(&[Left]) || held(Button::Left) || pad & PAD_LEFT != 0,
-            right: down(&[Right]) || held(Button::Right) || pad & PAD_RIGHT != 0,
-            jump: down(&jump) || held(Button::Jump) || pad & PAD_JUMP != 0,
-            block: down(&[D, C]) || held(Button::Block) || pad & PAD_BLOCK != 0,
-            jump_pressed: hit(&jump) || fresh(Button::Jump) || pressed(PAD_JUMP),
-            attack_pressed: hit(&[A, X]) || fresh(Button::Attack) || pressed(PAD_ATTACK),
-            throw_pressed: hit(&[S]) || fresh(Button::Star) || pressed(PAD_THROW),
-            dash_pressed: hit(&dash) || fresh(Button::Dash) || pressed(PAD_DASH),
-            special_pressed: hit(&[W]) || fresh(Button::Special) || pressed(PAD_SPECIAL),
+            left: keys.down(0) || held(Button::Left) || pad & PAD_LEFT != 0,
+            right: keys.down(1) || held(Button::Right) || pad & PAD_RIGHT != 0,
+            jump: keys.down(2) || held(Button::Jump) || pad & PAD_JUMP != 0,
+            block: keys.down(4) || held(Button::Block) || pad & PAD_BLOCK != 0,
+            jump_pressed: keys.hit(2) || fresh(Button::Jump) || pressed(PAD_JUMP),
+            attack_pressed: keys.hit(3) || fresh(Button::Attack) || pressed(PAD_ATTACK),
+            throw_pressed: keys.hit(5) || fresh(Button::Star) || pressed(PAD_THROW),
+            dash_pressed: keys.hit(6) || fresh(Button::Dash) || pressed(PAD_DASH),
+            special_pressed: keys.hit(7) || fresh(Button::Special) || pressed(PAD_SPECIAL),
         };
         self.pause = hit(&[P, Escape]) || fresh(Button::Pause) || pressed(PAD_PAUSE);
         self.mute = hit(&[M]);
@@ -208,11 +338,11 @@ impl Controls {
         let clicked = is_mouse_button_pressed(MouseButton::Left);
         let moved = std::mem::replace(&mut self.mouse, mouse) != mouse;
         self.nav = Nav {
-            up: hit(&[Up]) || pressed(PAD_UP),
-            down: hit(&[Down]) || pressed(PAD_DOWN),
-            left: hit(&[Left]) || pressed(PAD_LEFT),
-            right: hit(&[Right]) || pressed(PAD_RIGHT),
-            confirm: hit(&[Enter, Space, A, Z]) || pressed(PAD_JUMP),
+            up: hit(&[Up, W]) || pressed(PAD_UP),
+            down: hit(&[Down, S]) || pressed(PAD_DOWN),
+            left: hit(&[Left, A]) || pressed(PAD_LEFT),
+            right: hit(&[Right, D]) || pressed(PAD_RIGHT),
+            confirm: hit(&[Enter, KpEnter, Space, J, Z]) || pressed(PAD_JUMP),
             back: hit(&[Escape, Backspace, P]) || pressed(PAD_DASH) || pressed(PAD_PAUSE),
             point: tap.or((moved || clicked).then_some(mouse)),
             click: tap.is_some() || clicked,

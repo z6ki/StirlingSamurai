@@ -8,44 +8,38 @@ use std::f32::consts::{PI, TAU};
 use stirling_samurai::world::{Attack, Breed, Foe, Mood, Player, World, COMBO, CORPSE};
 
 /// Which picture shows what the player is doing.
-pub fn player_pose(world: &World, view_time: f32, player: &Player) -> (Pose, usize) {
+pub fn player_pose(time: f32, player: &Player) -> (Pose, usize) {
     let p = player;
     let progress = |t: f32, whole: f32, frames: &[usize]| {
         frames[((t / whole * frames.len() as f32) as usize).min(frames.len() - 1)]
     };
     if let Some(t) = p.dead {
-        (Pose::Dead, progress(t, 1.2, &[0, 1, 2, 3, 4, 5]))
+        (Pose::Dead, progress(t, 0.9, &[0, 1, 2, 3, 4, 5]))
     } else if p.hurt > 0.0 {
-        (Pose::Hurt, (world.time / 0.1) as usize % 3)
+        (Pose::Hurt, (p.hurt < 0.16) as usize)
     } else if let Some(t) = p.special {
-        (Pose::Attack, if t < 0.16 { (t / 0.08) as usize % 2 } else { 3 })
+        (Pose::Heavy, if t < 0.16 { (t > 0.08) as usize } else { 3 })
     } else if p.dash.is_some() {
-        (Pose::Run, 0)
+        (Pose::Dash, 0)
     } else if let Some((step, t)) = p.swing {
-        let frames: &[usize] = [&[1, 2, 3, 3][..], &[0, 2, 2, 3], &[0, 1, 2, 3, 3]][step];
-        (Pose::Attack, progress(t, COMBO[step].time, frames))
-    } else if p.throwing > 0.1 {
-        (Pose::Attack, 2)
+        let (pose, frames): (_, &[usize]) = [
+            (Pose::Cut, &[1, 2, 2, 3, 4][..]),
+            (Pose::Rise, &[1, 2, 3, 3, 4]),
+            (Pose::Heavy, &[1, 2, 3, 3, 4, 4, 5]),
+        ][step];
+        (pose, progress(t, COMBO[step].time, frames))
+    } else if p.throwing > 0.0 {
+        (Pose::Throw, if p.throwing > 0.2 { 1 } else { 2 })
     } else if p.blocking {
-        (Pose::Guard, (p.block_time > 0.05) as usize)
+        (Pose::Guard, (p.block_time > 0.04) as usize)
     } else if p.sliding != 0.0 {
-        (Pose::Jump, 6)
+        (Pose::Slide, 0)
     } else if !p.body.grounded {
-        // Frames 2 to 7 are the airborne ones; pick by speed so any jump height looks right.
-        (Pose::Jump, (4.5 + p.body.vy / 160.0).clamp(2.0, 7.0) as usize)
+        (Pose::Jump, (2.5 + p.body.vy / 180.0).clamp(0.0, 5.0) as usize)
     } else if p.body.vx.abs() > 20.0 {
-        (Pose::Run, (view_time / 0.075) as usize % 8)
+        (Pose::Run, (time / 0.058) as usize % 8)
     } else {
-        (Pose::Idle, (view_time / 0.14) as usize % 6)
-    }
-}
-
-/// The airborne frames sit higher in their pictures than the others.
-fn jump_drop(pose: Pose) -> f32 {
-    if pose == Pose::Jump {
-        12.0
-    } else {
-        0.0
+        (Pose::Idle, (time / 0.16) as usize % 6)
     }
 }
 
@@ -62,15 +56,15 @@ fn shadow(view: &View, world: &World, x: f32, y: f32, width: f32) {
 pub fn player(view: &View, game: &Game) {
     let world = &game.world;
     let p = &world.player;
-    let kit = &view.assets.samurai;
+    let sheet = &view.assets.samurai;
 
     gl_use_material(&view.assets.solid);
     for g in &game.effects.ghosts {
         let color = if p.special.is_some() { JADE } else { Color::new(0.45, 0.65, 1.0, 1.0) };
-        kit.sheet(g.pose).draw(
-            g.frame,
+        sheet.draw(
+            g.pose,
             Placing {
-                at: view.at(g.at.x, g.at.y + jump_drop(g.pose)),
+                at: view.at(g.at.x, g.at.y),
                 scale: Vec2::splat(view.scale),
                 facing: g.facing,
                 angle: 0.0,
@@ -81,37 +75,37 @@ pub fn player(view: &View, game: &Game) {
     gl_use_default_material();
     shadow(view, world, p.body.x, p.body.y, 15.0);
 
-    let (pose, frame) = player_pose(world, world.time, p);
+    let pose = player_pose(world.time, p);
     if p.alive() && game.effects.somersault == 0.0 {
         scarf(view, game);
     }
     // Blink while nothing can hurt the player.
     let blink = p.alive() && p.invulnerable > 0.0 && (world.time * 14.0) as i32 % 2 == 0;
-    let breath = if pose == Pose::Idle { 1.0 + (world.time * 2.6).sin() * 0.012 } else { 1.0 };
+    let breath = if pose.0 == Pose::Idle { 1.0 + (world.time * 2.6).sin() * 0.012 } else { 1.0 };
     let placing = Placing {
-        at: view.at(p.body.x, p.body.y + jump_drop(pose)),
+        at: view.at(p.body.x, p.body.y),
         scale: game.effects.stretch * vec2(1.0, breath) * view.scale,
         facing: if p.sliding != 0.0 { -p.sliding } else { p.facing },
         angle: game.effects.somersault * -p.facing * TAU,
         tint: fade(WHITE, if blink { 0.35 } else { 1.0 }),
     };
-    outline(view, kit.sheet(pose), frame, placing, Color::new(0.80, 0.90, 1.0, 0.55));
-    kit.sheet(pose).draw(frame, placing);
+    outline(view, sheet, pose, placing, Color::new(0.80, 0.90, 1.0, 0.55));
+    sheet.draw(pose, placing);
     let charge = p.special.filter(|t| *t < 0.16);
     if charge.is_some() || p.hurt > 0.2 {
         gl_use_material(&view.assets.solid);
         let color = if charge.is_some() { JADE } else { WHITE };
-        kit.sheet(pose).draw(frame, Placing { tint: fade(color, 0.7), ..placing });
+        sheet.draw(pose, Placing { tint: fade(color, 0.7), ..placing });
         gl_use_default_material();
     }
 }
 
 /// A thin light edge, so that dark armour stands out from dark scenery.
-fn outline(view: &View, sheet: &Sheet, frame: usize, placing: Placing, color: Color) {
+fn outline(view: &View, sheet: &Sheet, pose: (Pose, usize), placing: Placing, color: Color) {
     gl_use_material(&view.assets.solid);
     for (x, y) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0)] {
         let at = placing.at + vec2(x, y) * view.scale;
-        sheet.draw(frame, Placing { at, tint: fade(color, placing.tint.a), ..placing });
+        sheet.draw(pose, Placing { at, tint: fade(color, placing.tint.a), ..placing });
     }
     gl_use_default_material();
 }
@@ -198,6 +192,7 @@ pub fn blades(view: &View, game: &Game) {
             Mood::Strike(attack) | Mood::Recover(attack) => {
                 let (from, to, radius) = match attack {
                     Attack::Slash => (-2.0, 1.0, 58.0),
+                    Attack::Thrust => (-0.22, 0.22, 88.0),
                     Attack::Claw => (-1.4, 0.9, 46.0),
                     Attack::Rush => (-0.7, 0.7, 60.0),
                     _ => continue,
@@ -246,7 +241,7 @@ pub fn blades(view: &View, game: &Game) {
 fn scale_of(breed: Breed) -> f32 {
     match breed {
         Breed::Alpha => 1.6,
-        Breed::Shogun => 1.5,
+        Breed::Shogun | Breed::Captain => 1.5,
         Breed::Crow => 0.8,
         _ => 1.0,
     }
@@ -256,31 +251,69 @@ fn is_beast(breed: Breed) -> bool {
     matches!(breed, Breed::Wolf | Breed::RedWolf | Breed::Alpha)
 }
 
-fn foe_pose(view: &View, world: &World, foe: &Foe) -> (Pose, usize) {
-    let kit = view.assets.kit(foe.breed);
-    let beast = is_beast(foe.breed);
+fn foe_pose(sheet: &Sheet, world: &World, foe: &Foe) -> (Pose, usize) {
     // Foes that move together should not step together.
     let time = world.time + foe.body.w * 0.37 + foe.max_health as f32 * 0.21;
-    let strike = |k: f32| (Pose::Attack, kit.attack.at(k));
+    match foe.breed {
+        Breed::Crow if matches!(foe.mood, Mood::Strike(_) | Mood::Dead) => (Pose::Idle, 6),
+        Breed::Crow => sheet.looped(Pose::Idle, time, 0.07),
+        breed if is_beast(breed) => beast_pose(sheet, time, foe),
+        _ => warrior_pose(sheet, time, foe),
+    }
+}
+
+fn beast_pose(sheet: &Sheet, time: f32, foe: &Foe) -> (Pose, usize) {
+    let still = foe.body.vx.abs() < 5.0;
     match foe.mood {
-        Mood::Idle | Mood::Chase if foe.body.vx.abs() < 5.0 => (Pose::Idle, kit.idle.looped(time, 0.13)),
-        Mood::Idle => (Pose::Walk, kit.walk.looped(time, 0.12)),
-        Mood::Chase if beast => (Pose::Walk, kit.walk.looped(time, 0.07)),
-        Mood::Chase if foe.body.grounded => (Pose::Run, kit.run.looped(time, 0.085)),
-        Mood::Chase => (Pose::Jump, 5),
-        Mood::Windup(Attack::Howl) => (Pose::Hurt, 0),
-        Mood::Windup(Attack::Rush) if beast => (Pose::Run, 0),
-        Mood::Windup(a) => strike(foe.t / a.timing().windup * 0.45),
-        Mood::Strike(Attack::Pounce | Attack::Leap) if beast => (Pose::Run, 7),
-        Mood::Strike(Attack::Leap) => (Pose::Jump, if foe.body.vy < 0.0 { 3 } else { 6 }),
-        Mood::Strike(Attack::Rush) if beast => (Pose::Run, kit.run.looped(foe.t, 0.03)),
-        Mood::Strike(Attack::Howl) => (Pose::Hurt, 1),
-        Mood::Strike(a) => strike(0.5 + (foe.t / a.timing().active).min(1.0) * 0.45),
-        Mood::Recover(_) if foe.t < 0.22 => strike(0.95),
-        Mood::Recover(_) => (Pose::Idle, kit.idle.looped(time, 0.13)),
-        Mood::Guard => (Pose::Guard, if beast { 0 } else { 1 }),
-        Mood::Stunned => (Pose::Hurt, kit.hurt.looped(foe.t, 0.1)),
-        Mood::Dead => (Pose::Dead, kit.dead.at(foe.t / if beast { 0.4 } else { 0.9 })),
+        Mood::Idle | Mood::Chase | Mood::Guard if still => sheet.looped(Pose::Idle, time, 0.15),
+        Mood::Idle | Mood::Guard => sheet.looped(Pose::Walk, time, 0.11),
+        Mood::Chase => sheet.looped(Pose::Run, time, if foe.breed.is_boss() { 0.09 } else { 0.07 }),
+        Mood::Windup(Attack::Howl) => (Pose::Howl, (foe.t > 0.3) as usize),
+        Mood::Strike(Attack::Howl) | Mood::Recover(Attack::Howl) => (Pose::Howl, 2),
+        Mood::Windup(_) => (Pose::Bite, (foe.t > 0.12) as usize),
+        Mood::Strike(Attack::Pounce | Attack::Leap) => (Pose::Leap, (foe.body.vy > 0.0) as usize),
+        Mood::Strike(Attack::Rush) => sheet.looped(Pose::Run, foe.t, 0.035),
+        Mood::Strike(_) => (Pose::Bite, 2 + (foe.t > 0.07) as usize),
+        Mood::Recover(_) if foe.t < 0.3 => (Pose::Bite, 3 + (foe.t > 0.12) as usize),
+        Mood::Recover(_) => sheet.looped(Pose::Idle, time, 0.15),
+        Mood::Stunned => sheet.looped(Pose::Hurt, foe.t, 0.13),
+        Mood::Dead => sheet.at(Pose::Dead, foe.t / 0.5),
+    }
+}
+
+fn warrior_pose(sheet: &Sheet, time: f32, foe: &Foe) -> (Pose, usize) {
+    let still = foe.body.vx.abs() < 5.0;
+    let heavy = foe.breed == Breed::Captain;
+    match foe.mood {
+        Mood::Idle | Mood::Chase if still && heavy => (Pose::Guard, 0),
+        Mood::Idle | Mood::Chase if still => sheet.looped(Pose::Idle, time, 0.16),
+        Mood::Chase if !foe.body.grounded => (Pose::Jump, if foe.body.vy < 0.0 { 1 } else { 4 }),
+        Mood::Idle => sheet.looped(Pose::Walk, time, 0.12),
+        Mood::Chase if heavy => sheet.looped(Pose::Walk, time, 0.085),
+        Mood::Chase => sheet.looped(Pose::Run, time, 0.075),
+        Mood::Windup(Attack::Thrust) => (Pose::Thrust, (foe.t > 0.15) as usize),
+        Mood::Windup(Attack::Throw | Attack::Volley) => (Pose::Throw, 0),
+        Mood::Windup(Attack::Rush) if heavy => (Pose::Thrust, 1),
+        Mood::Windup(Attack::Rush | Attack::Leap) => (Pose::Heavy, 0),
+        Mood::Windup(_) => (Pose::Cut, 0),
+        Mood::Strike(Attack::Thrust) => (Pose::Thrust, 2 + (foe.t > 0.06) as usize),
+        Mood::Strike(Attack::Throw | Attack::Volley) => (Pose::Throw, 1 + (foe.t > 0.05) as usize),
+        Mood::Strike(Attack::Rush) if heavy => (Pose::Thrust, 3),
+        Mood::Strike(Attack::Rush) => (Pose::Heavy, 3),
+        Mood::Strike(Attack::Leap) if foe.body.vy < 0.0 => (Pose::Heavy, 1),
+        Mood::Strike(Attack::Leap) => (Pose::Heavy, 2),
+        Mood::Strike(_) => (Pose::Cut, 1 + (foe.t / 0.05).min(2.0) as usize),
+        Mood::Recover(attack) if foe.t < 0.3 => match attack {
+            Attack::Thrust => (Pose::Thrust, 4),
+            Attack::Rush if heavy => (Pose::Thrust, 4),
+            Attack::Throw | Attack::Volley => (Pose::Throw, 2),
+            Attack::Leap | Attack::Rush => (Pose::Heavy, 4),
+            _ => (Pose::Cut, 4),
+        },
+        Mood::Recover(_) => sheet.looped(Pose::Idle, time, 0.16),
+        Mood::Guard => (Pose::Guard, 1),
+        Mood::Stunned => sheet.looped(Pose::Hurt, foe.t, 0.13),
+        Mood::Dead => sheet.at(Pose::Dead, foe.t / 0.7),
     }
 }
 
@@ -290,57 +323,44 @@ pub fn foes(view: &View, game: &Game) {
         if (foe.body.x - view.camera.x - view.size.x / 2.0).abs() > view.size.x / 2.0 + 120.0 {
             continue;
         }
-        let size = scale_of(foe.breed);
         let alpha = if foe.alive() { 1.0 } else { (CORPSE - foe.t) * 2.0 };
         if foe.alive() {
             shadow(view, world, foe.body.x, foe.body.y, foe.body.w * 0.6);
         }
+        let sheet = view.assets.sheet(foe.breed);
+        let pose = foe_pose(sheet, world, foe);
         let mut placing = Placing {
             at: view.at(foe.body.x, foe.body.y),
-            scale: Vec2::splat(size * view.scale),
+            scale: Vec2::splat(view.scale),
             facing: foe.facing,
             angle: 0.0,
             tint: fade(WHITE, alpha),
         };
-        let (sheet, frame) = if foe.breed == Breed::Crow {
-            // The bird strip looks left.
-            placing.facing = -foe.facing;
-            placing.at.y += 8.0 * view.scale;
-            placing.tint = fade(Color::new(1.0, 0.62, 0.62, 1.0), alpha);
-            if !foe.alive() {
-                placing.angle = foe.t * 9.0;
+        // Crouch before a blow, then stretch into it.
+        match foe.mood {
+            Mood::Windup(a) => {
+                let k = (foe.t / a.timing().windup).min(1.0);
+                placing.scale *= vec2(1.0 + k * 0.05, 1.0 - k * 0.06);
             }
-            (&view.assets.birds, view.assets.birds.looped(world.time + foe.max_health as f32, 0.1))
-        } else {
-            let (pose, frame) = foe_pose(view, world, foe);
-            if !is_beast(foe.breed) {
-                placing.at.y += jump_drop(pose) * size * view.scale;
+            Mood::Strike(Attack::Dive) => {
+                placing.angle = (foe.body.vy / foe.body.vx.abs().max(1.0)).atan() * foe.facing;
             }
-            // Crouch before a blow, then stretch into it.
-            match foe.mood {
-                Mood::Windup(a) => {
-                    let k = (foe.t / a.timing().windup).min(1.0);
-                    placing.scale *= vec2(1.0 + k * 0.07, 1.0 - k * 0.09);
-                }
-                Mood::Strike(_) => placing.scale *= vec2(1.08, 0.97),
-                Mood::Stunned if foe.t < 0.15 => placing.scale *= vec2(0.92, 1.05),
-                _ => {}
-            }
-            (view.assets.kit(foe.breed).sheet(pose), frame)
-        };
+            Mood::Strike(_) => placing.scale *= vec2(1.05, 0.98),
+            Mood::Stunned if foe.t < 0.15 => placing.scale *= vec2(0.93, 1.05),
+            Mood::Dead if foe.breed == Breed::Crow => placing.angle = foe.t * 9.0,
+            _ => {}
+        }
         if foe.enraged && foe.alive() {
             gl_use_material(&view.assets.light);
             let pulse = 0.4 + 0.15 * (world.time * 7.0).sin();
             view.glow(foe.body.x, foe.body.y - foe.body.h / 2.0, foe.body.h * 1.1, fade(RED, pulse));
             gl_use_default_material();
         }
-        if !is_beast(foe.breed) {
-            outline(view, sheet, frame, placing, Color::new(1.0, 0.72, 0.62, 0.45));
-        }
-        sheet.draw(frame, placing);
+        outline(view, sheet, pose, placing, Color::new(1.0, 0.72, 0.62, 0.45));
+        sheet.draw(pose, placing);
         if foe.flash > 0.0 {
             gl_use_material(&view.assets.solid);
-            sheet.draw(frame, Placing { tint: fade(WHITE, (foe.flash / 0.12) * 0.75), ..placing });
+            sheet.draw(pose, Placing { tint: fade(WHITE, (foe.flash / 0.12) * 0.75), ..placing });
             gl_use_default_material();
         }
         overhead(view, foe);
@@ -349,7 +369,7 @@ pub fn foes(view: &View, game: &Game) {
 
 /// Health bar and dizzy stars.
 fn overhead(view: &View, foe: &Foe) {
-    let top = foe.body.y - foe.body.h - if is_beast(foe.breed) { 34.0 } else { 18.0 };
+    let top = foe.body.y - foe.body.h - 18.0;
     let (x, y) = (foe.body.x - view.camera.x, top - view.camera.y);
     if foe.alive() && !foe.breed.is_boss() && foe.health < foe.max_health {
         view.block(x - 19.0, y - 1.0, 38.0, 6.0, INK);

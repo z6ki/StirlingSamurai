@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Draws the original scenery, props and enemy outfits into web/art. Needs Pillow and numpy.
+"""Draws every picture in the game into web/art. Nothing here comes from another work. Needs Pillow and numpy.
 
 Run it from the repository's web folder after changing anything here; the results are committed.
 """
@@ -8,6 +8,7 @@ import random
 from pathlib import Path
 
 import numpy as np
+from figures import everyone
 from PIL import Image, ImageDraw
 
 OUT = Path("art")
@@ -221,36 +222,6 @@ def backgrounds():
     save(layer, "bg_castle_2")
 
 
-def recolour(name, change, target):
-    image = np.array(Image.open(f"../images/{name}.png").convert("RGBA")).astype(float)
-    rgb = image[..., :3]
-    light = rgb.max(2)
-    r, g, b = rgb[..., 0], rgb[..., 1], rgb[..., 2]
-    parts = {
-        "cloth": (b > r * 1.12) & (b >= g),
-        "trim": (r > b * 1.5) & (g > b * 1.1) & (light > 90),
-        "skin": (r > g * 1.6) & (r > b * 1.4) & (light > 60) & (g < 110),
-    }
-    out = rgb.copy()
-    for part, mask in parts.items():
-        colour, gain = change[part]
-        shade = np.clip(light / (light[mask].max() if mask.any() else 1), 0, 1)[..., None] ** 0.8
-        out = np.where(mask[..., None], np.array(colour) * shade * gain, out)
-    image[..., :3] = np.clip(out, 0, 255)
-    Image.fromarray(image.astype(np.uint8)).save(OUT / f"{target}_{name.lower()}.png", optimize=True)
-
-
-def outfits():
-    kits = {
-        "ronin": {"cloth": ((206, 52, 58), 1), "trim": ((226, 214, 190), 1), "skin": ((230, 200, 170), 1)},
-        "thrower": {"cloth": ((62, 158, 128), 1), "trim": ((70, 76, 92), 1), "skin": ((214, 224, 214), 1)},
-        "shogun": {"cloth": ((104, 74, 150), 1), "trim": ((255, 206, 84), 1), "skin": ((255, 72, 72), 1.1)},
-    }
-    for target, kit in kits.items():
-        for name in ("Idle", "Walk", "Run", "Jump", "Attack", "Hurt", "Dead", "Protection"):
-            recolour(name, kit, target)
-
-
 def prop(name, w, h, paint):
     image = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     paint(ImageDraw.Draw(image))
@@ -373,55 +344,420 @@ def moon(d):
         d.ellipse([x - r, y - r, x + r, y + r], fill=(196, 208, 228, 255))
 
 
-# Deep rock, cracks, mid stone, light stone, then dark and light growth on top.
+def fire():
+    """Eight frames that join up into a loop."""
+    strip = Image.new("RGBA", (32 * 8, 40))
+    ys, xs = np.mgrid[0:40, 0:32]
+    for i in range(8):
+        a = math.tau * i / 8
+        up = (39.5 - ys) / 38
+        heat = np.zeros((40, 32))
+        for k, (x0, tall, wide) in enumerate(((16, 1, 9), (8, 0.62, 6), (24.5, 0.68, 6))):
+            tall = tall * (0.88 + 0.12 * math.sin(a + k * 2.1))
+            sway = np.sin(up * 7 - a + k * 2) * up * 5
+            half = wide * np.clip(1 - up / tall, 0, 1) ** 0.75 * (0.75 + 0.6 * np.clip(up / tall, 0, 0.4))
+            heat = np.maximum(heat, np.clip(1 - np.abs(xs + 0.5 - x0 - sway) / np.maximum(half, 0.01), 0, 1) * (1.15 - up / tall * 0.5))
+        frame = np.zeros((40, 32, 4), np.uint8)
+        for level, colour in ((0.02, (150, 30, 24)), (0.2, (226, 74, 28)), (0.42, (255, 148, 40)), (0.66, (255, 222, 110)), (0.88, (255, 250, 214))):
+            frame[heat > level] = (*colour, 255)
+        strip.paste(Image.fromarray(frame), (i * 32, 0))
+    strip.save(OUT / "fire.png", optimize=True)
+
+
+def shaded(size, colour, bumps, seed):
+    """A lumpy stone ball."""
+    ys, xs = np.mgrid[0:size, 0:size] + 0.5 - size / 2
+    angle, far = np.arctan2(ys, xs), np.hypot(xs, ys)
+    rng = random.Random(seed)
+    edge = size / 2 - 2 - sum(bumps / n * (1 + np.sin(angle * n + rng.uniform(0, 6))) for n in (3, 5, 8))
+    tone = 0.62 - (xs * 0.5 + ys * 0.85) / size
+    for _ in range(9):
+        cx, cy, r = rng.uniform(-0.3, 0.3) * size, rng.uniform(-0.3, 0.3) * size, rng.uniform(2, 5)
+        d = np.hypot(xs - cx, ys - cy)
+        tone = np.where(d < r, tone - 0.16, np.where(d < r + 1, tone + 0.1, tone))
+    tone = np.floor(np.clip(tone, 0.12, 1) * 6) / 6
+    out = np.zeros((size, size, 4), np.uint8)
+    out[..., :3] = np.clip(np.array(colour) * (0.45 + tone[..., None] * 0.75), 0, 255)
+    out[..., 3] = (far <= edge) * 255
+    out[(far <= edge) & (far > edge - 1.4), :3] = INK[:3]
+    return Image.fromarray(out)
+
+
+def coin(d):
+    d.ellipse([1, 1, 22, 22], fill=(150, 88, 34, 255))
+    d.ellipse([2, 2, 21, 20], fill=(246, 192, 70, 255))
+    d.arc([3, 3, 20, 19], 160, 300, fill=(255, 238, 164, 255), width=2)
+    d.ellipse([5, 5, 18, 17], outline=(196, 128, 46, 255))
+    d.rectangle([9, 8, 14, 13], fill=(92, 50, 34, 255))
+    d.line([(9, 14), (14, 14)], fill=(255, 238, 164, 255))
+    for x, y in ((11, 6), (11, 16), (7, 11), (16, 11)):
+        d.rectangle([x, y, x + 1, y], fill=(150, 88, 34, 255))
+
+
+def heart(d):
+    shape = ["..XXXX....XXXX..", ".XXXXXX..XXXXXX.", "XXXXXXXXXXXXXXXX", "XXXXXXXXXXXXXXXX", "XXXXXXXXXXXXXXXX", "XXXXXXXXXXXXXXXX",
+             ".XXXXXXXXXXXXXX.", "..XXXXXXXXXXXX..", "...XXXXXXXXXX...", "....XXXXXXXX....", ".....XXXXXX.....", "......XXXX......", ".......XX......."]
+    spots = {(x + 2, y + 3) for y, row in enumerate(shape) for x, c in enumerate(row) if c == "X"}
+    for x, y in spots:
+        for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            d.point((x + dx, y + dy), fill=INK)
+    for x, y in spots:
+        d.point((x, y), fill=(170, 22, 46, 255) if x + y > 21 else (232, 48, 62, 255))
+    d.rectangle([5, 5, 7, 6], fill=(255, 196, 196, 255))
+    d.point((4, 7), fill=(255, 196, 196, 255))
+
+
+def seal(d):
+    """One tile of the light that bars the way: a chain of paper charms."""
+    d.rectangle([14, 0, 17, 31], fill=(120, 20, 40, 255))
+    for y in (0, 8, 16, 24):
+        d.ellipse([12, y, 19, y + 7], outline=(255, 120, 96, 255))
+    d.rectangle([9, 6, 22, 25], fill=(250, 236, 200, 255), outline=(140, 24, 38, 255))
+    d.line([(15, 9), (15, 22)], fill=RED, width=2)
+    d.line([(12, 12), (19, 12)], fill=RED)
+    d.line([(11, 17), (20, 17)], fill=RED)
+    d.line([(12, 21), (14, 19)], fill=RED)
+    d.line([(17, 19), (19, 21)], fill=RED)
+
+
+def icicle(d):
+    for x0, x1, tip, colour in ((6, 26, 31, (92, 86, 122, 255)), (9, 22, 27, (140, 136, 172, 255)), (11, 15, 20, (206, 206, 228, 255))):
+        d.polygon([(x0, 0), (x1, 0), ((x0 + x1) // 2 + 1, tip)], fill=colour)
+    d.line([(6, 0), (16, 31)], fill=INK)
+    d.line([(26, 0), (17, 31)], fill=INK)
+
+
+def rod(d):
+    """An iron pole that draws the lightning."""
+    d.rectangle([14, 6, 17, 47], fill=DIM)
+    d.line([(15, 6), (15, 47)], fill=PALE)
+    d.polygon([(15, 0), (12, 9), (19, 9)], fill=(236, 240, 250, 255))
+    d.rectangle([8, 13, 23, 15], fill=(200, 150, 70, 255))
+    d.rectangle([9, 43, 22, 47], fill=INK)
+
+
+# ------------------------------------------------------------------ ground
+
+SIDE = 64
+
+
+def stones(seed, count, gap=1.4):
+    """Rounded stones that repeat every two tiles: which stone each pixel is in, and how near its edge."""
+    rng = np.random.default_rng(seed)
+    seeds = rng.uniform(0, SIDE, (count, 2))
+    ys, xs = np.mgrid[0:SIDE, 0:SIDE] + 0.5
+    far = []
+    for x, y in seeds:
+        dx, dy = np.abs(xs - x), np.abs(ys - y)
+        far.append(np.hypot(np.minimum(dx, SIDE - dx), np.minimum(dy, SIDE - dy) * 1.25))
+    far = np.array(far)
+    order = np.sort(far, 0)
+    return far.argmin(0), order[1] - order[0] - gap, seeds
+
+
+def painted(dark, mid, light, tone, joint):
+    """Four shades between two colours, with dark joints."""
+    steps = np.array([np.array(dark) * 0.8 + np.array(mid) * 0.2, np.array(dark) * 0.35 + np.array(mid) * 0.65, mid, np.array(mid) * 0.45 + np.array(light) * 0.55])
+    out = steps[np.clip((tone * 4).astype(int), 0, 3)]
+    out[joint] = dark
+    return out
+
+
+def rubble(seed, count, dark, mid, light):
+    which, edge, seeds = stones(seed, count)
+    rng = np.random.default_rng(seed + 1)
+    ys, xs = np.mgrid[0:SIDE, 0:SIDE] + 0.5
+    dx = (xs - seeds[which, 0] + SIDE / 2) % SIDE - SIDE / 2
+    dy = (ys - seeds[which, 1] + SIDE / 2) % SIDE - SIDE / 2
+    tone = 0.42 + rng.uniform(-0.14, 0.14, count)[which] - (dx * 0.5 + dy) * 0.032
+    return painted(dark, mid, light, tone, edge < 0)
+
+
+def bricks(seed, wide, tall, dark, mid, light):
+    rng = np.random.default_rng(seed)
+    ys, xs = np.mgrid[0:SIDE, 0:SIDE]
+    row = ys // tall
+    along = (xs + (row % 2) * (wide // 2)) % SIDE
+    col = along // wide
+    x, y = along % wide, ys % tall
+    tone = 0.45 + rng.uniform(-0.15, 0.15, (64, 64))[row, col] + (y < 2) * 0.28 - (y > tall - 4) * 0.2 - (x > wide - 4) * 0.1
+    tone += (rng.random((SIDE, SIDE)) > 0.94) * -0.2
+    return painted(dark, mid, light, tone, (x == wide - 1) | (y == tall - 1))
+
+
+def planks(seed, dark, mid, light):
+    rng = np.random.default_rng(seed)
+    ys, xs = np.mgrid[0:SIDE, 0:SIDE]
+    row, y = ys // 16, ys % 16
+    grain = np.sin(math.tau * xs / SIDE * 2 + y * 0.9 + row * 2.4) + np.sin(math.tau * xs / SIDE * 5 + row)
+    tone = 0.45 + rng.uniform(-0.12, 0.12, 4)[row] + grain * 0.09 + (y < 2) * 0.2
+    joint = (y == 15) | (xs == (row * 23 + 9) % SIDE)
+    out = painted(dark, mid, light, tone, joint)
+    for r in range(4):
+        at = (r * 23 + 9) % SIDE
+        for dx in (-4, 4):
+            out[r * 16 + 7, (at + dx) % SIDE] = dark
+    return out
+
+
+def kawara(dark, mid, light):
+    """Overlapping roof tiles."""
+    ys, xs = np.mgrid[0:SIDE, 0:SIDE]
+    row = ys // 8
+    x, y = (xs + (row % 2) * 8) % 16 + 0.5 - 8, ys % 8 + 0.5
+    edge = 7.6 - (x / 8) ** 2 * 5
+    lower = y > edge
+    tone = np.where(lower, 0.2, 0.42 + y * 0.055 - np.abs(x + 2.5) * 0.045)
+    return painted(dark, mid, light, tone, np.abs(y - edge) < 0.6)
+
+
+def growth(style, x):
+    """How far the top covering hangs down at a column."""
+    if style == "grass":
+        return 6 + [0, 3, 1, 4, 1, 2, 5, 1][(x * 5 + x // 3) % 8]
+    if style == "snow":
+        return int(7 + 2.6 * math.sin(math.tau * x / 32) + 1.4 * math.sin(math.tau * x / 32 * 3))
+    return 4
+
+
+# Filling, dark and light rock colours, then what lies on top and its colours.
 THEMES = [
-    [(56, 0, 44), (34, 42, 92), (86, 106, 137), (139, 171, 191), (21, 137, 104), (70, 198, 87)],
-    [(38, 34, 70), (66, 64, 112), (122, 124, 164), (214, 212, 226), (60, 128, 96), (128, 196, 112)],
-    [(12, 16, 38), (24, 40, 74), (48, 78, 110), (92, 138, 158), (18, 92, 88), (54, 164, 122)],
-    [(38, 50, 84), (62, 82, 126), (112, 138, 180), (178, 202, 228), (222, 234, 246), (248, 252, 255)],
-    [(34, 8, 18), (76, 22, 30), (118, 54, 50), (186, 110, 80), (150, 40, 24), (255, 138, 44)],
-    [(30, 8, 30), (70, 24, 54), (124, 60, 86), (208, 142, 132), (156, 24, 44), (236, 64, 64)],
+    (lambda c: rubble(3, 26, *c), ((34, 20, 38), (92, 66, 70), (160, 118, 98)), "grass", ((58, 74, 40), (126, 142, 58), (196, 186, 86))),
+    (lambda c: bricks(5, 32, 16, *c), ((58, 52, 84), (138, 136, 164), (220, 216, 224)), "grass", ((44, 98, 84), (92, 160, 104), (166, 212, 130))),
+    (lambda c: rubble(7, 22, *c), ((12, 16, 36), (44, 66, 92), (92, 134, 150)), "grass", ((14, 70, 74), (44, 136, 112), (112, 206, 150))),
+    (lambda c: rubble(9, 18, *c), ((38, 48, 82), (100, 122, 164), (176, 198, 224)), "snow", ((176, 196, 224), (232, 240, 250), (255, 255, 255))),
+    (lambda c: rubble(12, 15, *c), ((16, 12, 28), (58, 48, 80), (112, 98, 142)), "ledge", ((70, 62, 100), (132, 120, 168), (180, 170, 210))),
+    (lambda c: planks(13, *c), ((26, 20, 28), (92, 68, 58), (146, 114, 88)), "ledge", ((66, 52, 54), (128, 102, 84), (190, 178, 164))),
+    (lambda c: bricks(15, 32, 16, *c), ((30, 10, 18), (106, 56, 52), (176, 112, 84)), "ledge", ((116, 34, 26), (214, 92, 38), (255, 178, 80))),
+    (lambda c: kawara(*c), ((14, 14, 32), (56, 62, 98), (120, 132, 176)), "ridge", ((36, 40, 70), (92, 100, 144), (176, 188, 222))),
+    (lambda c: bricks(19, 16, 16, *c), ((30, 8, 28), (112, 44, 66), (196, 112, 112)), "ridge", ((132, 72, 34), (226, 168, 66), (255, 232, 150))),
 ]
 
 
 def tiles():
-    """One row per level, one column per set of open sides: 1 top, 2 right, 4 bottom, 8 left."""
-    deep = Image.open("../maps/Tile_12.png").convert("RGBA")
-    top = Image.open("../maps/Tile_15.png").convert("RGBA")
-    rock, grass = (56, 0, 44, 255), ((21, 137, 104, 255), (70, 198, 87, 255), (44, 91, 109, 255))
-    face, bare = Image.new("RGBA", (32, 32)), Image.new("RGBA", (32, 32))
-    for x in range(32):
-        for y in range(32):
-            colour = top.getpixel((x, y))
-            if colour != rock:
-                face.putpixel((x, y), colour)
-                bare.putpixel((x, y), (139, 171, 191, 255) if colour in grass else colour)
-    old = [(56, 0, 44), (34, 42, 92), (86, 106, 137), (139, 171, 191), (21, 137, 104), (70, 198, 87)]
-    sheet = Image.new("RGBA", (16 * 32, len(THEMES) * 32))
-    for row, theme in enumerate(THEMES):
-        colours = dict(zip(old, theme)) | {(44, 91, 109): theme[4]}
-        for sides in range(16):
-            tile = deep.copy()
-            for bit, turn in ((4, 180), (8, 90), (2, 270)):
-                if sides & bit:
-                    tile.alpha_composite(bare.rotate(turn))
-            if sides & 1:
-                tile.alpha_composite(face)
-            tile.putdata([colours.get(p[:3], p[:3]) + (255,) for p in tile.getdata()])
-            sheet.paste(tile, (sides * 32, row * 32))
-    sheet.convert("RGB").save(OUT / "tiles.png", optimize=True)
+    """Four rows per level, for even and odd columns and rows; one column per set of open sides:
+    1 top, 2 right, 4 bottom, 8 left."""
+    sheet = np.zeros((len(THEMES) * 4 * 32, 16 * 32, 3), np.uint8)
+    for number, (fill, colours, style, cover) in enumerate(THEMES):
+        rock = fill(colours)
+        dark, _, light = (np.array(c, float) for c in colours)
+        for part in range(4):
+            px, py = part % 2 * 32, part // 2 * 32
+            for sides in range(16):
+                tile = rock[py:py + 32, px:px + 32].copy()
+                for bit, turn in ((4, 2), (8, 1), (2, 3)):
+                    if sides & bit:
+                        # Turned so that the open side is on top.
+                        face = np.rot90(tile, {2: 2, 1: 3, 3: 1}[turn])
+                        face[0] = dark * 0.6
+                        face[1:3] = face[1:3] * 0.6 + light * (0.4 if bit != 4 else 0.12)
+                if sides & 1:
+                    for x in range(32):
+                        deep = growth(style, x)
+                        low, mid, high = cover
+                        tile[deep:deep + 2, x] = tile[deep:deep + 2, x] * 0.5
+                        tile[:deep, x] = mid
+                        tile[deep - 1, x] = low
+                        tile[:2, x] = high
+                        if style == "ridge" and x % 8 == 7:
+                            tile[:deep, x] = low
+                        if style == "ledge" and (x * 7 + px) % 13 == 0:
+                            tile[1:deep, x] = low
+                sheet[(number * 4 + part) * 32:(number * 4 + part + 1) * 32, sides * 32:sides * 32 + 32] = np.clip(tile, 0, 255)
+    Image.fromarray(sheet).save(OUT / "tiles.png", optimize=True)
+
+
+# ------------------------------------------------------------------ more scenery
+
+def cloud(draw, x, y, size, colour, rng):
+    for _ in range(9):
+        dx, r = rng.uniform(-1, 1) * size, rng.uniform(0.25, 0.5) * size
+        lift = (1 - abs(dx) / size) * size * 0.35
+        draw.ellipse([x + dx - r, y - lift - r * 0.8, x + dx + r, y - lift + r * 0.8], fill=colour)
+    draw.rectangle([x - size * 1.2, y, x + size * 1.2, y + size * 0.6], fill=(0, 0, 0, 0))
+
+
+def clouds(seed, count, y, spread, size, shades):
+    """Flat-bottomed clouds, each shade a little lower than the last."""
+    layer = empty()
+    rng = random.Random(seed)
+    spots = [(rng.randrange(W), y + rng.uniform(-1, 1) * spread, size * rng.uniform(0.6, 1.2), rng.randrange(1 << 30)) for _ in range(count)]
+    for x, cy, s, state in sorted(spots, key=lambda p: p[1]):
+        one = empty()
+        draw = ImageDraw.Draw(one)
+        for k, colour in enumerate(shades):
+            wrap(lambda at: cloud(draw, at + k * s * 0.12, cy + k * s * 0.16, s * (1 - k * 0.12), colour, random.Random(state)), x, 120)
+        layer.alpha_composite(one)
+    return layer
+
+
+def trunk(draw, x, wide, colour, shade, rng):
+    lean = rng.uniform(-12, 12)
+    draw.polygon([(x - wide, H), (x - wide * 0.6 + lean, 0), (x + wide * 0.6 + lean, 0), (x + wide, H)], fill=colour)
+    draw.polygon([(x + wide * 0.3, H), (x + wide * 0.2 + lean, 0), (x + wide * 0.6 + lean, 0), (x + wide, H)], fill=shade)
+    draw.polygon([(x - wide * 2, H), (x - wide * 0.8, H - 16), (x + wide * 0.8, H - 16), (x + wide * 2, H)], fill=colour)
+    for _ in range(3):
+        y, side = rng.uniform(16, 90), rng.choice((-1, 1))
+        at = x + lean * (1 - y / H)
+        draw.line([(at, y), (at + side * 26, y - 16), (at + side * 40, y - 18)], fill=colour, width=max(2, int(wide * 0.4)))
+
+
+def canopy(draw, seed, y, size, colours):
+    rng = random.Random(seed)
+    for colour, lift in colours:
+        for x in range(0, W, 11):
+            r = size * rng.uniform(0.6, 1.2)
+            wrap(lambda at: draw.ellipse([at - r, y - lift - r, at + r, y - lift + r], fill=colour), x)
+
+
+def roofs(draw, seed, y, wide, tall, colour, edge, window):
+    rng = random.Random(seed)
+    x = 0
+    while x < W:
+        w, h = rng.randint(*wide), rng.randint(*tall)
+        w = min(w, W - x) if W - x - w > 20 else W - x
+        top = y - h
+        draw.rectangle([x + 6, top, x + w - 6, H], fill=colour)
+        draw.polygon([(x - 3, top + 3), (x + 9, top - 12), (x + w - 9, top - 12), (x + w + 3, top + 3), (x + w, top + 6), (x, top + 6)], fill=colour)
+        draw.line([(x + 9, top - 12), (x + w - 9, top - 12)], fill=edge)
+        if window and rng.random() < 0.7:
+            wx = x + rng.randint(12, max(13, w - 20))
+            draw.rectangle([wx, top + 12, wx + 6, top + 19], fill=window)
+            draw.line([(wx + 3, top + 12), (wx + 3, top + 19)], fill=colour)
+        x += w
+
+
+def more_backgrounds():
+    # Dusk forest: warm light behind old trees.
+    save(gradient([(0, (52, 34, 82)), (0.4, (138, 62, 98)), (0.7, (232, 122, 88)), (1, (255, 202, 126))]), "bg_forest_0")
+    layer = empty()
+    mountains(layer, 101, 128, 36, (150, 72, 98, 255))
+    mountains(layer, 103, 146, 20, (112, 50, 84, 255))
+    draw = ImageDraw.Draw(layer)
+    for x in range(4, W, 17):
+        pine(draw, x, 172, 26 + x * 7 % 23, (90, 40, 74, 255))
+    draw.rectangle([0, 170, W, H], fill=(90, 40, 74, 255))
+    mist(layer, 168, 26, (250, 158, 106), 120)
+    save(layer, "bg_forest_1")
+    layer = empty()
+    draw = ImageDraw.Draw(layer)
+    rng = random.Random(107)
+    for i, x in enumerate((26, 118, 190, 288, 372, 470)):
+        state = rng.randrange(1 << 30)
+        wrap(lambda at: trunk(draw, at, 7 + i * 3 % 5, (64, 30, 62, 255), (48, 22, 52, 255), random.Random(state)), x)
+    canopy(draw, 109, 6, 17, [((58, 28, 60, 255), -8), ((92, 40, 62, 255), 0), ((150, 66, 56, 255), 8)])
+    mist(layer, 186, 26, (190, 90, 86), 110)
+    save(layer, "bg_forest_2")
+    layer = empty()
+    draw = ImageDraw.Draw(layer)
+    for i, x in enumerate((70, 330)):
+        wrap(lambda at: trunk(draw, at, 15, (30, 14, 38, 255), (22, 10, 30, 255), random.Random(200 + i)), x)
+    canopy(draw, 113, -10, 24, [((26, 12, 34, 255), -6), ((44, 20, 42, 255), 6)])
+    rng = random.Random(115)
+    for x in range(0, W, 5):
+        draw.polygon([(x - 3, H), (x + 3, H), (x + rng.randint(-5, 5), H - rng.randint(6, 18))], fill=(26, 12, 34, 255))
+    save(layer, "bg_forest_3")
+
+    # Cloud temple: a high, bright morning.
+    save(gradient([(0, (84, 140, 210)), (0.55, (160, 206, 236)), (1, (252, 232, 214))]), "bg_temple_0")
+    white = ((196, 204, 232, 255), (228, 232, 246, 255), (255, 252, 250, 255))
+    save(clouds(121, 9, 96, 46, 34, white), "bg_temple_1")
+    layer = empty()
+    draw = ImageDraw.Draw(layer)
+    for x, tall, wide in ((78, 106, 34), (246, 76, 46), (420, 118, 30)):
+        top = H - tall
+        draw.polygon([(x - wide, H), (x - wide * 0.7, top + 14), (x - wide * 0.4, top), (x + wide * 0.45, top), (x + wide * 0.8, top + 20), (x + wide, H)], fill=(126, 142, 186, 255))
+        draw.polygon([(x + wide * 0.1, top), (x + wide * 0.45, top), (x + wide * 0.8, top + 20), (x + wide, H), (x + wide * 0.4, H)], fill=(104, 118, 166, 255))
+        draw.rectangle([x - wide * 0.4, top - 2, x + wide * 0.45, top + 2], fill=(116, 164, 150, 255))
+        pagoda(draw, x, top, 4 if tall > 90 else 3, 17, (96, 74, 118, 255), (255, 226, 160, 255))
+        pine(draw, x + wide * 0.38, top, 18, (74, 112, 120, 255))
+    layer.alpha_composite(clouds(123, 8, 178, 10, 34, white))
+    save(layer, "bg_temple_2")
+    layer = clouds(127, 7, 196, 6, 46, ((176, 188, 224, 235), (214, 220, 242, 235), (246, 244, 250, 235)))
+    save(layer, "bg_temple_3")
+
+    # Echoing caves: columns of stone and glowing crystals.
+    save(gradient([(0, (8, 6, 20)), (0.5, (24, 20, 50)), (1, (44, 38, 82))]), "bg_cave_0")
+    for name, seed, colour, crystal, size in (("bg_cave_1", 131, (30, 26, 60, 255), (70, 120, 170, 255), 0.8), ("bg_cave_2", 137, (18, 14, 38, 255), (96, 216, 220, 255), 1.2)):
+        layer = empty()
+        draw = ImageDraw.Draw(layer)
+        rng = random.Random(seed)
+        for x in range(0, W, 14):
+            up, down = rng.uniform(8, 62) * size, rng.uniform(6, 46) * size
+            wide = rng.uniform(8, 16)
+            wrap(lambda at: draw.polygon([(at - wide, -1), (at + wide, -1), (at + 1, up)], fill=colour), x)
+            wrap(lambda at: draw.polygon([(at - wide, H), (at + wide, H), (at - 1, H - down)], fill=colour), x)
+        for x in (90, 300, 440) if size < 1 else (180, 390):
+            wide = 13 * size
+            wrap(lambda at: draw.polygon([(at - wide * 2, 0), (at + wide * 2, 0), (at + wide * 0.7, H * 0.45), (at + wide * 1.8, H), (at - wide * 1.8, H), (at - wide * 0.7, H * 0.45)], fill=colour), x)
+        for _ in range(9):
+            x, tall = rng.randrange(W), rng.uniform(8, 18) * size
+            y = H - rng.uniform(4, 26)
+            for turn in (-0.5, 0, 0.45):
+                tip = (x + math.sin(turn) * tall, y - math.cos(turn) * tall)
+                wrap(lambda at: draw.polygon([(at - 3, y), (at + 3, y), (at + tip[0] - x, tip[1])], fill=crystal), x)
+                wrap(lambda at: draw.line([(at, y), (at + tip[0] - x, tip[1])], fill=(210, 250, 250, 255)), x)
+        save(layer, name)
+
+    # Rainy harbour: masts and lamps against grey water.
+    save(gradient([(0, (34, 46, 66)), (0.55, (74, 98, 116)), (1, (134, 156, 160))]), "bg_harbour_0")
+    layer = clouds(141, 10, 40, 26, 44, ((44, 56, 76, 255), (56, 70, 92, 255), (72, 88, 108, 255)))
+    draw = ImageDraw.Draw(layer)
+    mountains(layer, 143, 126, 18, (64, 84, 104, 255))
+    draw.rectangle([0, 128, W, H], fill=(62, 86, 104, 255))
+    rng = random.Random(145)
+    for _ in range(90):
+        x, y = rng.randrange(W), rng.randrange(130, H)
+        draw.line([(x, y), (x + rng.randint(6, 26), y)], fill=(92, 118, 134, 255) if rng.random() < 0.6 else (48, 70, 90, 255))
+    save(layer, "bg_harbour_1")
+    layer = empty()
+    draw = ImageDraw.Draw(layer)
+    dark, sail = (30, 38, 56, 255), (128, 92, 92, 255)
+
+    def ship(x, k, y=158):
+        draw.polygon([(x - 46 * k, y - 14 * k), (x - 34 * k, y + 6 * k), (x + 34 * k, y + 6 * k), (x + 52 * k, y - 20 * k), (x + 36 * k, y - 8 * k), (x - 30 * k, y - 6 * k)], fill=dark)
+        draw.line([(x, y - 6), (x, y - 92 * k)], fill=dark, width=2)
+        draw.polygon([(x - 26 * k, y - 82 * k), (x + 24 * k, y - 86 * k), (x + 28 * k, y - 28 * k), (x - 24 * k, y - 24 * k)], fill=sail)
+        for i in range(1, 5):
+            draw.line([(x - 25 * k, y - (82 - i * 12) * k), (x + 26 * k, y - (86 - i * 12) * k)], fill=(96, 66, 76, 255))
+        draw.rectangle([x + 40 * k, y - 26 * k, x + 45 * k, y - 20 * k], fill=(255, 206, 110, 255))
+
+    for x, k in ((96, 1.0), (268, 0.72), (424, 1.12)):
+        wrap(lambda at: ship(at, k), x)
+    roofs(draw, 149, H + 4, (46, 84), (14, 26), (22, 28, 44, 255), (52, 62, 84, 255), (255, 206, 110, 255))
+    mist(layer, 164, 24, (134, 156, 160), 70)
+    save(layer, "bg_harbour_2")
+
+    # Thunder roofs: a town under the storm.
+    save(gradient([(0, (14, 12, 34)), (0.55, (44, 38, 82)), (1, (98, 78, 128))]), "bg_storm_0")
+    save(clouds(151, 14, 52, 36, 46, ((26, 24, 52, 255), (36, 34, 70, 255), (50, 46, 90, 255))), "bg_storm_1")
+    layer = empty()
+    draw = ImageDraw.Draw(layer)
+    for x, tiers, size in ((70, 5, 22), (230, 6, 26), (404, 4, 20)):
+        wrap(lambda at: pagoda(draw, at, 176, tiers, size, (36, 30, 66, 255), (250, 206, 120, 255)), x)
+    roofs(draw, 153, 176, (40, 80), (6, 24), (30, 26, 58, 255), (62, 56, 104, 255), (250, 206, 120, 255))
+    save(layer, "bg_storm_2")
+    layer = empty()
+    draw = ImageDraw.Draw(layer)
+    roofs(draw, 157, H + 2, (70, 130), (12, 40), (16, 14, 36, 255), (52, 50, 92, 255), None)
+    save(layer, "bg_storm_3")
 
 
 if __name__ == "__main__":
     OUT.mkdir(exist_ok=True)
     backgrounds()
-    outfits()
+    more_backgrounds()
     tiles()
+    fire()
+    shaded(48, (140, 134, 160), 2.4, 4).save(OUT / "rock.png", optimize=True)
+    for name, sheet in everyone():
+        sheet.save(OUT / f"{name}.png", optimize=True)
     for name, w, h, paint in [
         ("gate", 97, 110, gate), ("lantern", 24, 47, lantern), ("shrine", 32, 48, shrine(False)),
         ("shrine_lit", 32, 48, shrine(True)), ("scroll", 24, 24, scroll), ("star", 17, 17, star),
         ("spikes", 32, 32, spikes), ("plank", 32, 10, plank), ("carriage", 96, 16, carriage),
         ("cracked", 32, 32, cracked), ("sign", 31, 40, sign), ("launcher", 32, 32, launcher),
-        ("sun", 64, 64, sun), ("moon", 48, 48, moon),
+        ("sun", 64, 64, sun), ("moon", 48, 48, moon), ("coin", 24, 24, coin), ("heart", 20, 20, heart),
+        ("seal", 32, 32, seal), ("stalactite", 32, 32, icicle), ("rod", 32, 48, rod),
     ]:
         prop(name, w, h, paint)
