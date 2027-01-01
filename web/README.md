@@ -14,6 +14,8 @@ A Rust rebuild and expansion of the Java game: nine levels with a story, six kin
 | `P` or `Esc` | Start | Pause |
 | `M`, `F` | | Mute, full screen |
 
+On a phone, **Full screen** is on the title and pause screens. Android switches with one tap. Safari on iPhone allows full screen for videos only, so there the button shows how to add the game to the Home Screen, where it opens without browser bars. The progress so far goes along in the address that is added.
+
 Every action key can be changed under Settings, Keys.
 
 ## Build and run
@@ -35,7 +37,7 @@ python3 -m http.server 8000 --directory dist   # then open http://localhost:8000
 - `src/app/`: controls, drawing, effects, menus and saving, using [macroquad](https://macroquad.rs).
 - `art/`: characters, scenery, ground and props, all drawn by `tools/art.py` and `tools/figures.py`.
 - `assets/`: the [Jersey 10](https://fonts.google.com/specimen/Jersey+10) font.
-- `static/`: the page, and macroquad's JavaScript loader.
+- `static/`: the page, its icon, and macroquad's JavaScript loader.
 
 ## Tests
 

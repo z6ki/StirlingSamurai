@@ -1,4 +1,5 @@
 //! Keyboard, gamepad and touch, turned into the game's own buttons.
+use super::view::clear_area;
 use macroquad::prelude::*;
 use stirling_samurai::world::Input;
 
@@ -47,19 +48,20 @@ pub const BUTTONS: [Button; 9] = [
 impl Button {
     /// Centre and radius in screen pixels.
     pub fn place(self) -> (Vec2, f32) {
-        let (w, h) = (screen_width(), screen_height());
-        let r = (w.min(h) * 0.095).clamp(26.0, 48.0);
-        let base = h - r * 1.5;
+        let area = clear_area();
+        let (x, w) = (area.x, area.right());
+        let r = (screen_width().min(screen_height()) * 0.095).clamp(26.0, 48.0);
+        let base = area.bottom() - r * 1.2;
         let at = match self {
-            Self::Left => vec2(r * 1.4, base),
-            Self::Right => vec2(r * 3.9, base),
+            Self::Left => vec2(x + r * 1.4, base),
+            Self::Right => vec2(x + r * 3.9, base),
             Self::Jump => vec2(w - r * 1.4, base),
             Self::Attack => vec2(w - r * 3.8, base),
             Self::Dash => vec2(w - r * 1.4, base - r * 2.4),
             Self::Block => vec2(w - r * 3.8, base - r * 2.4),
             Self::Star => vec2(w - r * 6.0, base - r * 2.4),
             Self::Special => vec2(w - r * 2.6, base - r * 4.4),
-            Self::Pause => vec2(w / 2.0, r * 0.8),
+            Self::Pause => vec2(x + area.w / 2.0, area.y + r * 0.8),
         };
         let size = match self {
             Self::Pause => 0.6,
@@ -209,6 +211,8 @@ pub struct Controls {
     /// Which of the first two columns of keys was used last, for the hints.
     hand: usize,
     held: Vec<Button>,
+    /// Fingers that were already down in the last frame.
+    fingers: Vec<u64>,
     pad: u32,
     mouse: Vec2,
 }
@@ -227,6 +231,7 @@ impl Controls {
             keys: Keys::default(),
             hand: 0,
             held: Vec::new(),
+            fingers: Vec::new(),
             pad: 0,
             mouse: Vec2::ZERO,
         }
@@ -271,9 +276,20 @@ impl Controls {
             .fold(text.to_string(), |text, (from, to)| text.replace(from, &to))
     }
 
+    /// A finger that came down since the last frame. Its phase does not say so if it has already moved
+    /// or lifted again.
+    fn is_new(&self, touch: &Touch) -> bool {
+        match touch.phase {
+            TouchPhase::Started => true,
+            TouchPhase::Cancelled => false,
+            _ => !self.fingers.contains(&touch.id),
+        }
+    }
+
     fn touched(&self) -> Vec<Button> {
         let dpi = screen_dpi_scale();
-        let down = |t: &&Touch| !matches!(t.phase, TouchPhase::Ended | TouchPhase::Cancelled);
+        let down =
+            |t: &&Touch| !matches!(t.phase, TouchPhase::Ended | TouchPhase::Cancelled) || self.is_new(t);
         let reach = |b: Button, t: &Touch| {
             let (at, r) = b.place();
             at.distance(t.position / dpi) / r
@@ -291,15 +307,14 @@ impl Controls {
     pub fn read(&mut self, playing: bool, keys: &Keys) {
         self.keys = *keys;
         self.typed = get_last_key_pressed();
-        let tap = touches()
-            .iter()
-            .find(|t| t.phase == TouchPhase::Started)
-            .map(|t| t.position / screen_dpi_scale());
+        let tap = touches().iter().find(|t| self.is_new(t)).map(|t| t.position / screen_dpi_scale());
         let pad_before = std::mem::replace(&mut self.pad, unsafe { gamepad_buttons() });
         let before = std::mem::take(&mut self.held);
         if playing {
             self.held = self.touched();
         }
+        let lifted = |t: &Touch| matches!(t.phase, TouchPhase::Ended | TouchPhase::Cancelled);
+        self.fingers = touches().iter().filter(|t| !lifted(t)).map(|t| t.id).collect();
         if tap.is_some() {
             self.device = Device::Touch;
         } else if self.pad != pad_before {

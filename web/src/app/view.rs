@@ -10,6 +10,17 @@ const TALLEST: f32 = 512.0;
 const NARROWEST: f32 = 520.0;
 const WIDEST: f32 = 960.0;
 
+extern "C" {
+    /// Screen pixels at the left, top, right or bottom that a notch or the phone's own bar covers.
+    fn inset(side: u32) -> f32;
+}
+
+/// The part of the screen that nothing covers, in screen pixels.
+pub fn clear_area() -> Rect {
+    let [left, top, right, bottom] = [0, 1, 2, 3].map(|side| unsafe { inset(side) });
+    Rect::new(left, top, screen_width() - left - right, screen_height() - top - bottom)
+}
+
 pub struct View<'a> {
     pub assets: &'a Assets,
     /// Where the picture sits on screen.
@@ -18,6 +29,8 @@ pub struct View<'a> {
     pub scale: f32,
     /// Size in game pixels.
     pub size: Vec2,
+    /// The part of the picture that nothing covers, in game pixels.
+    pub clear: Rect,
     /// Top left corner of the picture in the level.
     pub camera: Vec2,
     /// Fingers need larger rows and labels than a mouse does.
@@ -44,7 +57,11 @@ impl<'a> View<'a> {
         let frame = Rect::new((sw - w) / 2.0, top, w, h);
         // Whole screen pixels keep neighbouring tiles from showing gaps.
         let dots = scale * screen_dpi_scale();
-        Self { assets, frame, scale, size, camera: (camera * dots).round() / dots, touch }
+        let free = clear_area();
+        let from = ((free.point() - frame.point()) / scale).max(Vec2::ZERO);
+        let to = ((vec2(free.right(), free.bottom()) - frame.point()) / scale).min(size);
+        let clear = Rect::new(from.x, from.y, to.x - from.x, to.y - from.y);
+        Self { assets, frame, scale, size, clear, camera: (camera * dots).round() / dots, touch }
     }
 
     /// Screen position of a point in the level.
