@@ -25,6 +25,30 @@ extern "C" {
     fn page_hidden() -> u32;
     fn game_ready();
     fn touch_screen() -> u32;
+    /// The order of `FullScreen`.
+    #[link_name = "full_screen"]
+    fn full_screen_state() -> u32;
+    /// Takes effect once the finger or key is up.
+    fn switch_full_screen();
+    /// Puts the progress into the page's address, which the Home Screen keeps, or takes it out again.
+    fn carry_save(on: u32);
+}
+
+pub enum FullScreen {
+    Impossible,
+    Off,
+    On,
+    /// On iPhones only a page opened from the Home Screen fills the screen.
+    FromHome,
+}
+
+pub fn full_screen() -> FullScreen {
+    match unsafe { full_screen_state() } {
+        1 => FullScreen::Off,
+        2 => FullScreen::On,
+        3 => FullScreen::FromHome,
+        _ => FullScreen::Impossible,
+    }
 }
 
 #[cfg(feature = "replay")]
@@ -46,6 +70,8 @@ enum Screen {
     Settings,
     Keys,
     Help,
+    /// How to add the game to an iPhone's Home Screen.
+    Install,
     Opening,
     /// The level's name and a little of the story.
     Card,
@@ -290,6 +316,16 @@ impl Game {
         self.show(Screen::Result);
     }
 
+    fn change_full_screen(&mut self) {
+        if matches!(full_screen(), FullScreen::FromHome) {
+            self.back = self.screen;
+            self.show(Screen::Install);
+            unsafe { carry_save(1) };
+        } else {
+            unsafe { switch_full_screen() };
+        }
+    }
+
     fn leave(&mut self, audio: &mut Audio) {
         audio.prepare(&[Track::Title]);
         audio.music(Some(Track::Title));
@@ -338,6 +374,7 @@ fn frame(game: &mut Game, assets: &Assets, controls: &Controls, audio: &mut Audi
                 game.back = Screen::Title;
                 game.show(Screen::Help);
             }
+            Some(TitleChoice::FullScreen) => game.change_full_screen(),
             None if !game.woken && controls.nav.any() => {
                 game.woken = true;
                 audio.music(Some(Track::Title));
@@ -381,6 +418,12 @@ fn frame(game: &mut Game, assets: &Assets, controls: &Controls, audio: &mut Audi
                 game.show(game.back);
             }
         }
+        Screen::Install => {
+            if menus::install(&view, controls) {
+                unsafe { carry_save(0) };
+                game.show(game.back);
+            }
+        }
         Screen::Opening => {
             if menus::opening(&view, game, controls) {
                 game.start_level(1, audio);
@@ -421,6 +464,7 @@ fn frame(game: &mut Game, assets: &Assets, controls: &Controls, audio: &mut Audi
                 game.back = Screen::Paused;
                 game.show(Screen::Help);
             }
+            Some(PauseChoice::FullScreen) => game.change_full_screen(),
             Some(PauseChoice::Leave) => game.leave(audio),
             None => {}
         },

@@ -6,7 +6,7 @@ use super::save::RANKS;
 use super::stage;
 use super::stage::DUSK;
 use super::view::{fade, View, INK};
-use super::{clock, Game};
+use super::{clock, full_screen, FullScreen, Game};
 use macroquad::prelude::*;
 use stirling_samurai::level::{ENDING, INFO, LEVELS, OPENING, SCROLLS};
 use stirling_samurai::world::Difficulty;
@@ -14,7 +14,7 @@ use stirling_samurai::world::Difficulty;
 /// Height of each of `count` rows that start at `top`.
 fn row_height(view: &View, top: f32, count: usize) -> f32 {
     if view.touch {
-        (44.0 / view.scale).min((view.size.y - top - 28.0) / count as f32)
+        (44.0 / view.scale).min((view.clear.bottom() - top - 28.0) / count as f32)
     } else {
         27.0
     }
@@ -91,17 +91,61 @@ fn footer(view: &View, controls: &Controls, back: bool) {
         (Device::Gamepad, false) => "A to choose",
     };
     let size = if view.touch { 19.0 } else { 15.0 };
-    view.centred(text, view.size.x / 2.0, view.size.y - 9.0, size, fade(CREAM, 0.7));
+    view.centred(text, view.size.x / 2.0, view.clear.bottom() - 9.0, size, fade(CREAM, 0.7));
+}
+
+/// A button in the top left corner. True when it is chosen.
+fn corner(view: &View, nav: Nav, label: &str) -> bool {
+    let (size, h) = if view.touch { (26.0, 44.0 / view.scale) } else { (20.0, 26.0) };
+    let w = (view.measure(label, size) + 24.0).max(if view.touch { 96.0 } else { 70.0 });
+    let (x, y) = (view.clear.x + 10.0, view.clear.y + 10.0);
+    let at = view.on(x, y);
+    let over = nav.point.is_some_and(|p| Rect::new(at.x, at.y, w * view.scale, h * view.scale).contains(p));
+    view.panel(x, y, w, h, fade(INK, 0.6), fade(CREAM, 0.5));
+    view.centred(label, x + w / 2.0, y + h / 2.0 + 6.0, size, CREAM);
+    over && nav.click
 }
 
 /// A way out for fingers and mice. Also true for the back key.
 pub fn back(view: &View, nav: Nav) -> bool {
-    let (w, h) = if view.touch { (96.0, 40.0) } else { (70.0, 26.0) };
-    let at = view.on(10.0, 10.0);
-    let over = nav.point.is_some_and(|p| Rect::new(at.x, at.y, w * view.scale, h * view.scale).contains(p));
-    view.panel(10.0, 10.0, w, h, fade(INK, 0.6), fade(CREAM, 0.5));
-    view.centred("Back", 10.0 + w / 2.0, 10.0 + h / 2.0 + 6.0, if view.touch { 26.0 } else { 20.0 }, CREAM);
-    nav.back || (over && nav.click)
+    corner(view, nav, "Back") || nav.back
+}
+
+/// Keyboards have a key for this.
+fn full_screen_button(view: &View, nav: Nav) -> bool {
+    let label = match full_screen() {
+        FullScreen::Impossible => return false,
+        FullScreen::On => "Leave full screen",
+        FullScreen::Off | FullScreen::FromHome => "Full screen",
+    };
+    view.touch && corner(view, nav, label)
+}
+
+/// How to get full screen on an iPhone, where a page cannot do it by itself. Returns true to leave.
+pub fn install(view: &View, controls: &Controls) -> bool {
+    dusk(view, get_time() as f32, None);
+    dim(view, 0.72);
+    view.title("Full screen", view.size.y * 0.2);
+    let x = view.size.x / 2.0;
+    let mut y = view.size.y * 0.34;
+    view.centred("iPhones only allow this from the Home Screen:", x, y, 21.0, CREAM);
+    y += 40.0;
+    for (i, step) in [
+        "Tap the Share button. If you cannot see it, tap the three dots first",
+        "Choose Add to Home Screen, then Add",
+        "Open Samurai from your Home Screen",
+    ]
+    .iter()
+    .enumerate()
+    {
+        view.left(&format!("{}", i + 1), x - 230.0, y, 28.0, GOLD);
+        for line in view.wrap(step, 23.0, 420.0) {
+            view.left(&line, x - 200.0, y, 23.0, CREAM);
+            y += 25.0;
+        }
+        y += 14.0;
+    }
+    back(view, controls.nav)
 }
 
 pub enum TitleChoice {
@@ -111,13 +155,14 @@ pub enum TitleChoice {
     Scrolls,
     Settings,
     Help,
+    FullScreen,
 }
 
 pub fn title(view: &View, game: &mut Game, controls: &Controls) -> Option<TitleChoice> {
     let time = get_time() as f32;
     dusk(view, time, Some(Pose::Idle));
     let middle = view.size.x * 0.58;
-    let top = view.size.y * 0.24;
+    let top = view.size.y * if view.touch { 0.16 } else { 0.24 };
     view.centred("STIRLING", middle, top, 62.0, CREAM);
     view.centred("SAMURAI", middle, top + 46.0, 62.0, GOLD);
 
@@ -155,13 +200,16 @@ pub fn title(view: &View, game: &mut Game, controls: &Controls) -> Option<TitleC
     if total > 0 {
         view.right(
             &format!("{} best total {total}", game.save.difficulty.name()),
-            view.size.x - 12.0,
-            22.0,
+            view.clear.right() - 12.0,
+            view.clear.y + 22.0,
             18.0,
             GOLD,
         );
     }
     footer(view, controls, false);
+    if full_screen_button(view, controls.nav) {
+        return Some(TitleChoice::FullScreen);
+    }
     picked.map(|i| choices.swap_remove(i))
 }
 
@@ -189,7 +237,7 @@ pub fn levels(view: &View, game: &mut Game, controls: &Controls) -> Option<usize
     dusk(view, get_time() as f32, None);
     dim(view, 0.6);
     view.title("Levels", 38.0);
-    view.right(game.save.difficulty.name(), view.size.x - 12.0, 24.0, 18.0, GOLD);
+    view.right(game.save.difficulty.name(), view.clear.right() - 12.0, view.clear.y + 24.0, 18.0, GOLD);
     let nav = controls.nav;
     let moves = nav.right as usize
         + nav.down as usize * 3
@@ -252,7 +300,9 @@ pub fn levels(view: &View, game: &mut Game, controls: &Controls) -> Option<usize
             view.panel(x - 2.0, y - 2.0, w + 4.0, h + 4.0, BLANK, GOLD);
         }
     }
-    footer(view, controls, true);
+    if !view.touch {
+        footer(view, controls, true);
+    }
     picked.filter(|i| *i < game.save.unlocked).map(|i| i + 1)
 }
 
@@ -273,10 +323,12 @@ pub enum SettingsChoice {
 pub fn settings(view: &View, game: &mut Game, controls: &Controls) -> Option<SettingsChoice> {
     dusk(view, get_time() as f32, None);
     dim(view, 0.65);
-    view.title("Settings", view.size.y * 0.22);
+    // Fingers need the room for larger rows.
+    let (title, hint, top) = if view.touch { (0.13, 0.205, 0.23) } else { (0.22, 0.29, 0.32) };
+    view.title("Settings", view.size.y * title);
     let bar = |v: u32| format!("{}{}", "|".repeat(v as usize), ".".repeat(10 - v as usize));
     let save = &game.save;
-    let rows = [
+    let mut rows = vec![
         format!("Music  {}", bar(save.music)),
         format!("Sounds  {}", bar(save.effects)),
         format!("Screen shake: {}", if save.shake { "on" } else { "off" }),
@@ -284,21 +336,23 @@ pub fn settings(view: &View, game: &mut Game, controls: &Controls) -> Option<Set
         "Keys".to_string(),
         "Back".to_string(),
     ];
+    if view.touch {
+        rows.remove(4);
+    }
     let mut nav = controls.nav;
     let x = view.size.x / 2.0;
-    let top = view.size.y * 0.32;
     // Clicking the left half of a row turns it down, the right half up.
     let lower = nav.click && nav.point.is_some_and(|p| p.x < view.on(x, 0.0).x);
     nav.confirm |= nav.left || nav.right;
-    let picked = list(view, nav, &mut game.cursor, &rows, x, top);
+    let picked = list(view, nav, &mut game.cursor, &rows, x, view.size.y * top);
+    let picked = picked.map(|row| if view.touch && row == 4 { 5 } else { row });
     let note = match (game.cursor, view.touch) {
         (3, _) => "Applies from the next level you start. Each has its own records",
-        (4, true) => "For playing with a keyboard",
         (0 | 1, true) => "Tap the left side for less, the right side for more",
         (0 | 1, false) => "Left for less, Right for more",
         _ => "",
     };
-    view.centred(note, x, view.size.y * 0.29, 17.0, fade(CREAM, 0.7));
+    view.centred(note, x, view.size.y * hint, 17.0, fade(CREAM, 0.7));
     footer(view, controls, true);
     let down = nav.left || lower;
     let turn = |v: u32| if down { v.saturating_sub(1) } else { (v + 1).min(10) };
@@ -528,6 +582,9 @@ pub fn help(view: &View, controls: &Controls) -> bool {
             18.0,
             fade(CREAM, 0.7),
         );
+    } else if view.touch {
+        let text = "No sound? Turn off silent mode on your phone.";
+        view.left(text, x, y + 48.0, 18.0, fade(CREAM, 0.7));
     }
     footer(view, controls, true);
     back(view, controls.nav) || controls.nav.any()
@@ -539,17 +596,22 @@ pub enum PauseChoice {
     Settings,
     Help,
     Leave,
+    FullScreen,
 }
 
 pub fn paused(view: &View, game: &mut Game, controls: &Controls) -> Option<PauseChoice> {
     dim(view, 0.65);
-    view.title("Paused", view.size.y * 0.24);
+    let (title, top) = if view.touch { (0.16, 0.25) } else { (0.24, 0.33) };
+    view.title("Paused", view.size.y * title);
     let rows = ["Resume", "Restart level", "Settings", "How to play", "Leave level"].map(String::from);
-    let (x, top) = (view.size.x / 2.0, view.size.y * 0.33);
+    let (x, top) = (view.size.x / 2.0, view.size.y * top);
     let picked = list(view, controls.nav, &mut game.cursor, &rows, x, top);
     footer(view, controls, true);
     if controls.nav.back {
         return Some(PauseChoice::Resume);
+    }
+    if full_screen_button(view, controls.nav) {
+        return Some(PauseChoice::FullScreen);
     }
     Some(match picked? {
         0 => PauseChoice::Resume,
@@ -608,7 +670,7 @@ fn go_on(view: &View, controls: &Controls) {
         Device::Keyboard => "Press Enter to go on",
         Device::Gamepad => "Press A to go on",
     };
-    view.centred(text, view.size.x / 2.0, view.size.y - 9.0, 20.0, GOLD);
+    view.centred(text, view.size.x / 2.0, view.clear.bottom() - 9.0, 20.0, GOLD);
 }
 
 /// Returns true to go on.

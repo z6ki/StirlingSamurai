@@ -743,6 +743,20 @@ def more_backgrounds():
     save(layer, "bg_storm_3")
 
 
+def icon():
+    """The picture on a phone's Home Screen: the samurai in front of the title's sun."""
+    size = 60
+    image = Image.open(OUT / "bg_title_0.png").convert("RGBA").crop((0, 20, 192, 192)).resize((size, size))
+    disc = Image.open(OUT / "sun.png").convert("RGBA")
+    image.alpha_composite(disc.resize((46, 46), Image.Resampling.NEAREST), (7, 5))
+    sheet = Image.open(OUT / "samurai.png").convert("RGBA")
+    figure = sheet.crop((0, 0, 128, sheet.height // 14))
+    left, top, right, bottom = figure.getbbox()
+    figure = figure.crop((left, top, right, bottom))
+    image.alpha_composite(figure, (max(0, (size - figure.width) // 2), size - figure.height - 2))
+    image.convert("RGB").resize((180, 180), Image.Resampling.NEAREST).save(Path("static/icon.png"), optimize=True)
+
+
 if __name__ == "__main__":
     OUT.mkdir(exist_ok=True)
     backgrounds()
@@ -761,3 +775,4 @@ if __name__ == "__main__":
         ("seal", 32, 32, seal), ("stalactite", 32, 32, icicle), ("rod", 32, 48, rod),
     ]:
         prop(name, w, h, paint)
+    icon()

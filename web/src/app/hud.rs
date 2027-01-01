@@ -15,24 +15,26 @@ pub fn draw(view: &View, game: &Game, muted: bool) {
     let props = &view.assets.props;
     let time = get_time() as f32;
     let s = view.scale;
+    let (left, top) = (view.clear.x, view.clear.y);
 
     let low = p.health <= 2 && p.alive();
     for i in 0..p.max_health {
         let beat = if low && i < p.health { 1.0 + (time * 9.0).sin() * 0.08 } else { 1.0 };
         let size = 19.0 * beat;
-        let at = view.on(12.0 + i as f32 * 20.0 + (19.0 - size) / 2.0, 10.0 + (19.0 - size) / 2.0);
+        let at =
+            view.on(left + 12.0 + i as f32 * 20.0 + (19.0 - size) / 2.0, top + 10.0 + (19.0 - size) / 2.0);
         let tint = if i < p.health { WHITE } else { LOST };
         view.picture(&props.heart, at, Vec2::splat(size * s), tint);
     }
 
     // Focus fills up and then glows until it is used.
     let full = p.focus >= FULL_FOCUS;
-    view.panel(12.0, 34.0, 104.0, 9.0, INK, fade(CREAM, 0.6));
+    view.panel(left + 12.0, top + 34.0, 104.0, 9.0, INK, fade(CREAM, 0.6));
     let color = if full { Color::new(0.75, 1.0, 0.95, 1.0) } else { JADE };
-    view.block(14.0, 36.0, 100.0 * p.focus / FULL_FOCUS, 5.0, color);
+    view.block(left + 14.0, top + 36.0, 100.0 * p.focus / FULL_FOCUS, 5.0, color);
     if full {
         gl_use_material(&view.assets.light);
-        let at = view.on(4.0, 24.0);
+        let at = view.on(left + 4.0, top + 24.0);
         view.picture(
             &view.assets.glow,
             at,
@@ -42,28 +44,33 @@ pub fn draw(view: &View, game: &Game, muted: bool) {
         gl_use_default_material();
     }
 
-    view.picture(&props.star, view.on(12.0, 49.0), Vec2::splat(15.0 * s), WHITE);
-    view.left(&p.stars.to_string(), 31.0, 62.0, 19.0, CREAM);
-    view.picture(&props.coin, view.on(52.0, 49.0), Vec2::splat(14.0 * s), WHITE);
-    view.left(&world.coins_taken.to_string(), 70.0, 62.0, 19.0, GOLD);
+    view.picture(&props.star, view.on(left + 12.0, top + 49.0), Vec2::splat(15.0 * s), WHITE);
+    view.left(&p.stars.to_string(), left + 31.0, top + 62.0, 19.0, CREAM);
+    view.picture(&props.coin, view.on(left + 52.0, top + 49.0), Vec2::splat(14.0 * s), WHITE);
+    view.left(&world.coins_taken.to_string(), left + 70.0, top + 62.0, 19.0, GOLD);
     for i in 0..SCROLLS {
         let tint = if world.scrolls_taken >> i & 1 == 1 { WHITE } else { fade(WHITE, 0.35) };
-        view.picture(&props.scroll, view.on(98.0 + i as f32 * 16.0, 48.0), Vec2::splat(16.0 * s), tint);
+        view.picture(
+            &props.scroll,
+            view.on(left + 98.0 + i as f32 * 16.0, top + 48.0),
+            Vec2::splat(16.0 * s),
+            tint,
+        );
     }
 
-    let edge = view.size.x - 12.0;
-    view.right(&format!("{}", world.score), edge, 26.0, 24.0, CREAM);
-    view.right(&clock(world.time), edge, 43.0, 17.0, fade(CREAM, 0.75));
+    let edge = view.clear.right() - 12.0;
+    view.right(&format!("{}", world.score), edge, top + 26.0, 24.0, CREAM);
+    view.right(&clock(world.time), edge, top + 43.0, 17.0, fade(CREAM, 0.75));
     if muted {
-        view.right("Muted", edge, 59.0, 15.0, fade(CREAM, 0.75));
+        view.right("Muted", edge, top + 59.0, 15.0, fade(CREAM, 0.75));
     }
 
     if world.combo > 1 {
         let life = (world.combo_left / 2.5).clamp(0.0, 1.0);
         let size = 30.0 + game.effects.combo_pop * 12.0;
         let color = if world.combo >= 10 { GOLD } else { CREAM };
-        view.right(&format!("{} hits", world.combo), edge, 92.0, size, fade(color, life * 3.0));
-        view.block(edge - 60.0 * life, 98.0, 60.0 * life, 3.0, color);
+        view.right(&format!("{} hits", world.combo), edge, top + 92.0, size, fade(color, life * 3.0));
+        view.block(edge - 60.0 * life, top + 98.0, 60.0 * life, 3.0, color);
     }
 
     if world.boss_awake {
@@ -71,7 +78,7 @@ pub fn draw(view: &View, game: &Game, muted: bool) {
             let w = (view.size.x * 0.55).min(420.0);
             let x = (view.size.x - w) / 2.0;
             // On touch screens the buttons take up the bottom of the picture.
-            let y = if view.touch { 58.0 } else { view.size.y - 26.0 };
+            let y = if view.touch { top + 58.0 } else { view.size.y - 26.0 };
             let part = |health: f32| (w - 4.0) * (health / boss.max_health as f32).clamp(0.0, 1.0);
             view.centred(boss.breed.name(), view.size.x / 2.0, y - 6.0, 21.0, CREAM);
             view.panel(x, y, w, 11.0, INK, fade(GOLD, 0.8));
@@ -97,7 +104,7 @@ pub fn scroll(view: &View, number: usize, place: usize, left: f32) {
     let shown = (left * 3.0).min((READING - left) * 4.0).clamp(0.0, 1.0);
     let lines = view.wrap(INFO[number - 1].scrolls[place], 19.0, 330.0);
     let (w, h) = (380.0, 34.0 + lines.len() as f32 * 19.0);
-    let (x, y) = ((view.size.x - w) / 2.0, 76.0 - (1.0 - shown) * 10.0);
+    let (x, y) = ((view.size.x - w) / 2.0, view.clear.y + 76.0 - (1.0 - shown) * 10.0);
     view.panel(x, y, w, h, fade(INK, 0.9 * shown), fade(GOLD, 0.8 * shown));
     view.centred("From Kage's diary", x + w / 2.0, y + 18.0, 16.0, fade(GOLD, shown));
     for (i, line) in lines.iter().enumerate() {
