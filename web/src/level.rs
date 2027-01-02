@@ -3,12 +3,14 @@
 //!
 //! `#` stone, `=` platform, `%` cracked wall, `~` crumbling plank, `M` sliding and `V` rising
 //! platform, `^` spikes, `f` fire, `O` rock launcher, `v` stalactite, `!` lightning, `g` coin,
-//! `h` heart, `S` scroll, `C` shrine, `P` start, `G` gate, `?` hint, `L` lantern, `A`..`Z` boss
-//! arena, and one letter per enemy. `|` is a seal that opens once every enemy back to `<` is beaten.
+//! `h` heart, `S` scroll, `C` shrine, `P` start, `G` gate, `?` hint, `L` lantern, `l` a lamp to light,
+//! `i` a plank that is only there once a lamp near it burns, `A`..`Z` boss arena, and one letter per enemy. `|` is a seal that opens once every enemy back to `<` is beaten.
 
 pub const TILE: f32 = 32.0;
 pub const ROWS: i32 = 16;
 pub const LEVELS: usize = 9;
+/// A level of its own, outside the story, where the sword carries a flame. See `flame.rs`.
+pub const FLAME: usize = LEVELS + 1;
 pub const SCROLLS: usize = 3;
 
 pub struct Info {
@@ -24,7 +26,7 @@ pub struct Info {
     map: &'static str,
 }
 
-pub const INFO: [Info; LEVELS] = [
+pub const INFO: [Info; FLAME] = [
     Info {
         name: "Dusk Forest",
         par: 60.0,
@@ -170,6 +172,28 @@ pub const INFO: [Info; LEVELS] = [
         hints: &[],
         map: include_str!("../levels/9.txt"),
     },
+    Info {
+        name: "The Last Flame",
+        par: 150.0,
+        story: [
+            "Every lamp on this road has been eaten.",
+            "Your sword carries the last flame. It is your light, your weapon and your life.",
+        ],
+        scrolls: [
+            "In the dark my blade went through him like smoke. By a lamp, he bled.",
+            "He cannot leave a light alone. Wait beside one, and cut him while he eats.",
+            "If you can read this, the lamps are burning again. Carry the flame on.",
+        ],
+        hints: &[
+            "The bar is your flame. Hits burn it away. Fighting wins it back",
+            "Strike a lamp with {attack} to light it",
+            "{throw} throws a spark. Light the lamp across the gap",
+            "Enemies are faster where it is dark. Fight them in the light",
+            "{special} is a burning slash. It costs a third of your flame",
+            "Steel cannot cut him in the dark. Light a lamp, and he will come to eat it",
+        ],
+        map: include_str!("../levels/flame.txt"),
+    },
 ];
 
 pub const OPENING: [&str; 5] = [
@@ -239,7 +263,11 @@ impl Level {
     }
 
     pub fn clear(&mut self, col: i32, row: i32) {
-        self.tiles[(row * self.cols + col) as usize] = b'.';
+        self.put(col, row, b'.');
+    }
+
+    pub(crate) fn put(&mut self, col: i32, row: i32, tile: u8) {
+        self.tiles[(row * self.cols + col) as usize] = tile;
     }
 
     pub fn is_solid(&self, col: i32, row: i32) -> bool {

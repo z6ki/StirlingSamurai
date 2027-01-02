@@ -266,6 +266,9 @@ def weapon(c, hand, angle, kind, trail=0):
     elif kind == "short":
         c.line(hand - polar(angle, 3), hand + polar(angle, 2), (40, 34, 50), 2.2)
         c.line(hand + polar(angle, 2), hand + polar(angle, 15), (206, 218, 236), 1.8)
+    elif kind == "claws":
+        for spread in (-26, 0, 26):
+            c.line(hand, hand + polar(angle + spread, 11), (222, 214, 206), 1.2)
     elif kind in ("spear", "naginata"):
         far = 34 if kind == "spear" else 30
         c.line(hand - polar(angle, 18), hand + polar(angle, far), WOOD[2], 2.2)
@@ -404,6 +407,25 @@ def headgear(c, kit, head, ahead, crown):
                  head - ahead * 3 + crown * 6.8], kit["armour"], 0.15)
         c.line(head - ahead * 8.4 + crown * 1.9, head + ahead * 8.6 + crown * 1.6, kit["trim"][3], 1.1)
         c.ball(head + ahead * 1.4 + crown * 4.4, 1.3, GOLD)
+    elif style == "lantern":
+        # An old paper lantern, split open into a mouth.
+        paper = kit["paper"]
+        low, high = head - crown * 5, head + crown * 9
+        c.plate([low - ahead * 4, low + ahead * 5, head + ahead * 8 - crown * 1.5, head + ahead * 2 + crown * 0.5,
+                 head - ahead * 7.6], paper)
+        c.plate([head - ahead * 7.6 + crown * 1, head + ahead * 2 + crown * 2.4, head + ahead * 9.4 + crown * 4.4,
+                 high + ahead * 5.5, high - ahead * 4.5], paper, 0.1)
+        c.plate([head - ahead * 4 + crown * 0.8, head + ahead * 2 + crown * 2.2, head + ahead * 9 + crown * 4.2,
+                 head + ahead * 7.6 - crown * 1.4, head + ahead * 2 + crown * 0.2], ramp((120, 20, 34)))
+        for k in (1.5, 4, 6.5):
+            c.line(head + ahead * k + crown * (1.8 + k * 0.25), head + ahead * (k + 0.5) + crown * (0.4 + k * 0.2), (250, 244, 226), 0.9)
+        for k in (4.6, 6.8):
+            c.line(head - ahead * 6.4 + crown * k, head + ahead * 8 + crown * k, paper[1], 0.6)
+        c.line(head + ahead * 3 + crown * 6, head + ahead * 6 + crown * 5.4, INK, 2.2)
+        c.line(head + ahead * 4.4 + crown * 5.7, head + ahead * 5.2 + crown * 5.6, (255, 70, 50), 1.3)
+        for at in (low, high):
+            c.line(at - ahead * 4.4, at + ahead * 5, (54, 36, 44), 2)
+        c.line(high, high + crown * 4, (54, 36, 44), 1)
     else:
         demon = style == "shogun"
         mask = kit["mask"]
@@ -451,6 +473,9 @@ KITS = {
     "shogun": (1.5, outfit((84, 52, 126), (62, 40, 100), (240, 186, 74), (52, 40, 78), style="shogun", bulk=1.12,
                            weapon="great", pads=True, greaves=True, cape=ramp((156, 32, 58)), mask=ramp((226, 216, 206)),
                            eyes=(255, 60, 60), hands=ramp((70, 58, 84)))),
+    "eater": (1.6, outfit((58, 50, 74), (40, 34, 54), (120, 104, 128), (34, 28, 46), style="lantern", robe=True, skirt=13,
+                          weapon="claws", cape=ramp((34, 28, 46)), paper=ramp((204, 178, 138)), hands=ramp((196, 188, 184)),
+                          sleeve=(44, 38, 58), shin=(150, 142, 146), shoe=(150, 142, 146))),
 }
 
 

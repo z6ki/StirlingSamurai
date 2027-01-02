@@ -1,7 +1,7 @@
 //! Pictures, the font and the two special ways of drawing them.
 use macroquad::miniquad::{BlendFactor, BlendState, BlendValue, Equation};
 use macroquad::prelude::*;
-use stirling_samurai::level::LEVELS;
+use stirling_samurai::level::{FLAME, LEVELS};
 use stirling_samurai::world::Breed;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -128,6 +128,7 @@ pub struct Layer {
 pub struct Props {
     pub gate: Texture2D,
     pub lantern: Texture2D,
+    pub lamp: Texture2D,
     pub shrine: Texture2D,
     pub shrine_lit: Texture2D,
     pub scroll: Texture2D,
@@ -155,6 +156,7 @@ pub struct Assets {
     spearman: Sheet,
     captain: Sheet,
     shogun: Sheet,
+    eater: Sheet,
     wolf: Sheet,
     red_wolf: Sheet,
     okami: Sheet,
@@ -163,8 +165,14 @@ pub struct Assets {
     pub tiles: Texture2D,
     pub props: Props,
     /// Back to front for each level.
-    pub scenery: [Vec<Layer>; LEVELS],
+    scenery: [Vec<Layer>; LEVELS],
     pub glow: Texture2D,
+    /// Like `glow`, but bright almost to its edge: what a flame shows of a dark place.
+    pub pool: Texture2D,
+    /// How bright each part of a dark level is, small because light has no fine detail.
+    pub dark: RenderTarget,
+    /// Darkens what is behind by the picture's colours.
+    pub shade: Material,
     pub vignette: Texture2D,
     /// Adds light instead of covering what is behind.
     pub light: Material,
@@ -207,8 +215,9 @@ const SHAPE: &str = "#version 100
 varying lowp vec2 uv; varying lowp vec4 color; uniform sampler2D Texture;
 void main() { gl_FragColor = vec4(color.rgb, color.a * texture2D(Texture, uv).a); }";
 
-fn material(fragment: &str, target: BlendFactor) -> Material {
-    let source = BlendFactor::Value(BlendValue::SourceAlpha);
+const COVER: BlendFactor = BlendFactor::Value(BlendValue::SourceAlpha);
+
+fn material(fragment: &str, source: BlendFactor, target: BlendFactor) -> Material {
     let params = MaterialParams {
         pipeline_params: PipelineParams {
             color_blend: Some(BlendState::new(Equation::Add, source, target)),
@@ -246,6 +255,7 @@ impl Assets {
             spearman: Sheet::new(art!("spearman"), 128.0, 6.0, WARRIOR),
             captain: Sheet::new(art!("captain"), 200.0, 6.0, WARRIOR),
             shogun: Sheet::new(art!("shogun"), 192.0, 6.0, WARRIOR),
+            eater: Sheet::new(art!("eater"), 208.0, 6.0, WARRIOR),
             wolf: Sheet::new(art!("wolf"), 104.0, 6.0, BEAST),
             red_wolf: Sheet::new(art!("red_wolf"), 112.0, 6.0, BEAST),
             okami: Sheet::new(art!("okami"), 208.0, 6.0, BEAST),
@@ -256,6 +266,7 @@ impl Assets {
             props: Props {
                 gate: pixels(art!("gate")),
                 lantern: pixels(art!("lantern")),
+                lamp: pixels(art!("lamp")),
                 shrine: pixels(art!("shrine")),
                 shrine_lit: pixels(art!("shrine_lit")),
                 scroll: pixels(art!("scroll")),
@@ -287,12 +298,23 @@ impl Assets {
                 layers!["bg_title_0" at 0.02, "bg_title_1" at 0.12, "bg_title_2" at 0.35],
             ],
             glow: gradient(|far| (1.0 - far).max(0.0).powi(2), WHITE),
+            pool: gradient(|far| ((1.0 - far) * 1.9).clamp(0.0, 1.0).powf(1.3), WHITE),
+            dark: {
+                let dark = render_target(480, 270);
+                dark.texture.set_filter(FilterMode::Linear);
+                dark
+            },
+            shade: material(PICTURE, BlendFactor::Value(BlendValue::DestinationColor), BlendFactor::Zero),
             vignette: gradient(|far| ((far - 0.55) * 0.9).max(0.0), WHITE),
-            light: material(PICTURE, BlendFactor::One),
-            solid: material(SHAPE, BlendFactor::OneMinusValue(BlendValue::SourceAlpha)),
+            light: material(PICTURE, COVER, BlendFactor::One),
+            solid: material(SHAPE, COVER, BlendFactor::OneMinusValue(BlendValue::SourceAlpha)),
             font: load_ttf_font_from_bytes(include_bytes!("../../assets/Jersey10-Regular.ttf"))
                 .expect("font"),
         }
+    }
+
+    pub fn scenery(&self, number: usize) -> &[Layer] {
+        &self.scenery[look(number) - 1]
     }
 
     pub fn sheet(&self, breed: Breed) -> &Sheet {
@@ -306,6 +328,16 @@ impl Assets {
             Breed::Alpha => &self.okami,
             Breed::Captain => &self.captain,
             Breed::Shogun => &self.shogun,
+            Breed::Eater => &self.eater,
         }
+    }
+}
+
+/// The level whose scenery and ground another one shares.
+pub fn look(number: usize) -> usize {
+    if number == FLAME {
+        3
+    } else {
+        number
     }
 }

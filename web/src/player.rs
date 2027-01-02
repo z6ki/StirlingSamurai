@@ -1,5 +1,6 @@
 //! What the samurai can do.
 use crate::body::{Body, STEP};
+use crate::flame::{FULL_FLAME, SLASH_COST, SPARK_COST};
 use crate::level::{tile_at, TILE};
 use crate::world::{Input, Kind, Shot, ShotKind, World};
 
@@ -46,6 +47,10 @@ pub struct Player {
     pub max_health: i32,
     pub stars: u32,
     pub focus: f32,
+    /// How much of the flame is left, in the level where the sword carries one.
+    pub flame: Option<f32>,
+    /// Seconds since the last wound.
+    pub(crate) unhurt: f32,
     /// Combo step and time into it.
     pub swing: Option<(usize, f32)>,
     pub throwing: f32,
@@ -82,6 +87,8 @@ impl Player {
             max_health,
             stars: 5,
             focus: 0.0,
+            flame: None,
+            unhurt: 0.0,
             swing: None,
             throwing: 0.0,
             special: None,
@@ -111,6 +118,19 @@ impl Player {
 
     pub fn alive(&self) -> bool {
         self.dead.is_none()
+    }
+
+    pub fn with_flame(self) -> Self {
+        Self { flame: Some(FULL_FLAME), ..self }
+    }
+
+    /// Whether the strongest slash can be used.
+    pub fn can_burst(&self) -> bool {
+        self.flame.map_or(self.focus >= FULL_FOCUS, |f| f >= SLASH_COST)
+    }
+
+    fn can_throw(&self) -> bool {
+        self.flame.map_or(self.stars > 0, |f| f >= SPARK_COST)
     }
 
     pub fn untouchable(&self) -> bool {
@@ -211,8 +231,11 @@ impl Player {
     }
 
     fn act(&mut self, input: Input, events: &mut Vec<Kind>) {
-        if input.special_pressed && self.focus >= FULL_FOCUS {
-            self.focus = 0.0;
+        if input.special_pressed && self.can_burst() {
+            match &mut self.flame {
+                Some(flame) => *flame -= SLASH_COST,
+                None => self.focus = 0.0,
+            }
             self.special = Some(0.0);
             self.swing = None;
             self.dash = None;
@@ -291,8 +314,11 @@ impl World {
             p.steer(input);
             p.jump(input, &mut kinds);
             p.act(input, &mut kinds);
-            if input.throw_pressed && p.stars > 0 && p.throwing == 0.0 && p.swing.is_none() {
-                p.stars -= 1;
+            if input.throw_pressed && p.can_throw() && p.throwing == 0.0 && p.swing.is_none() {
+                match &mut p.flame {
+                    Some(flame) => *flame -= SPARK_COST,
+                    None => p.stars -= 1,
+                }
                 p.throwing = 0.25;
                 p.blocking = false;
                 thrown = true;
@@ -384,6 +410,7 @@ impl World {
                 self.hit_foe(i, damage, facing, finisher, special);
             }
         }
+        self.kindle(left, top, reach, height);
         for col in tile_at(left)..=tile_at(left + reach) {
             for row in tile_at(top)..=tile_at(top + height - 1.0) {
                 if self.level.tile(col, row) == b'%' {
@@ -417,8 +444,15 @@ impl World {
         if self.player.untouchable() {
             return false;
         }
+        let burns = self.difficulty.burns();
         let p = &mut self.player;
-        p.health = (p.health - damage).max(0);
+        match &mut p.flame {
+            // A hit never puts out a burning flame at once: it leaves embers, and the next one ends it.
+            Some(flame) if *flame >= 1.0 => *flame = (*flame - damage as f32 * burns).max(0.0),
+            Some(_) => p.health = 0,
+            None => p.health = (p.health - damage).max(0),
+        }
+        p.unhurt = 0.0;
         p.invulnerable = INVULNERABLE;
         p.hurt = 0.28;
         p.swing = None;

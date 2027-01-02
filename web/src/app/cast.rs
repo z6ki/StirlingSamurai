@@ -1,6 +1,6 @@
 //! Drawing the samurai and everyone they meet.
 use super::assets::{Placing, Pose, Sheet};
-use super::effects::{CREAM, GOLD, JADE, RED};
+use super::effects::{CREAM, FIRE, GOLD, JADE, RED};
 use super::view::{fade, View, INK};
 use super::Game;
 use macroquad::prelude::*;
@@ -60,7 +60,11 @@ pub fn player(view: &View, game: &Game) {
 
     gl_use_material(&view.assets.solid);
     for g in &game.effects.ghosts {
-        let color = if p.special.is_some() { JADE } else { Color::new(0.45, 0.65, 1.0, 1.0) };
+        let color = if p.special.is_some() || p.flame.is_some() {
+            spirit(p)
+        } else {
+            Color::new(0.45, 0.65, 1.0, 1.0)
+        };
         sheet.draw(
             g.pose,
             Placing {
@@ -94,9 +98,18 @@ pub fn player(view: &View, game: &Game) {
     let charge = p.special.filter(|t| *t < 0.16);
     if charge.is_some() || p.hurt > 0.2 {
         gl_use_material(&view.assets.solid);
-        let color = if charge.is_some() { JADE } else { WHITE };
+        let color = if charge.is_some() { spirit(p) } else { WHITE };
         sheet.draw(pose, Placing { tint: fade(color, 0.7), ..placing });
         gl_use_default_material();
+    }
+}
+
+/// The colour of the player's strongest slash.
+fn spirit(p: &Player) -> Color {
+    if p.flame.is_some() {
+        FIRE
+    } else {
+        JADE
     }
 }
 
@@ -168,18 +181,36 @@ pub fn blades(view: &View, game: &Game) {
         let (from, to, radius, delay) =
             [(-2.0, 0.9, 56.0, 0.05), (1.3, -1.5, 58.0, 0.05), (-2.5, 1.5, 78.0, 0.1)][step];
         let progress = (t - delay) / (COMBO[step].time - delay);
-        let color = if step == 2 { GOLD } else { Color::new(0.6, 0.8, 1.0, 1.0) };
+        let color = if step == 2 {
+            GOLD
+        } else if p.flame.is_some() {
+            FIRE
+        } else {
+            Color::new(0.6, 0.8, 1.0, 1.0)
+        };
         slash(view, Slash { at: chest, facing: p.facing, radius, from, to, progress, color });
     }
     if let Some(t) = p.special {
-        view.glow(p.body.x, p.body.y - 28.0, 90.0, fade(JADE, 0.7));
+        view.glow(p.body.x, p.body.y - 28.0, 90.0, fade(spirit(p), 0.7));
         for (radius, lag) in [(92.0, 0.0), (70.0, 0.05)] {
             let progress = (t - 0.16 - lag) / 0.36;
             slash(
                 view,
-                Slash { at: chest, facing: p.facing, radius, from: -2.6, to: 1.9, progress, color: JADE },
+                Slash {
+                    at: chest,
+                    facing: p.facing,
+                    radius,
+                    from: -2.6,
+                    to: 1.9,
+                    progress,
+                    color: spirit(p),
+                },
             );
         }
+    }
+    if let Some(flame) = p.flame.filter(|_| p.alive()) {
+        let pulse = 0.25 + 0.05 * (world.time * 11.0).sin();
+        view.glow(p.body.x + p.facing * 16.0, p.body.y - 32.0, 26.0 + flame * 0.3, fade(FIRE, pulse));
     }
     if p.focus >= stirling_samurai::world::FULL_FOCUS && p.alive() {
         let pulse = 0.25 + 0.12 * (world.time * 6.0).sin();
@@ -240,7 +271,7 @@ pub fn blades(view: &View, game: &Game) {
 
 fn scale_of(breed: Breed) -> f32 {
     match breed {
-        Breed::Alpha => 1.6,
+        Breed::Alpha | Breed::Eater => 1.6,
         Breed::Shogun | Breed::Captain => 1.5,
         Breed::Crow => 0.8,
         _ => 1.0,
@@ -295,6 +326,8 @@ fn warrior_pose(sheet: &Sheet, time: f32, foe: &Foe) -> (Pose, usize) {
         Mood::Windup(Attack::Throw | Attack::Volley) => (Pose::Throw, 0),
         Mood::Windup(Attack::Rush) if heavy => (Pose::Thrust, 1),
         Mood::Windup(Attack::Rush | Attack::Leap) => (Pose::Heavy, 0),
+        Mood::Windup(Attack::Snuff) => (Pose::Heavy, 4),
+        Mood::Strike(Attack::Snuff) => (Pose::Heavy, 3),
         Mood::Windup(_) => (Pose::Cut, 0),
         Mood::Strike(Attack::Thrust) => (Pose::Thrust, 2 + (foe.t > 0.06) as usize),
         Mood::Strike(Attack::Throw | Attack::Volley) => (Pose::Throw, 1 + (foe.t > 0.05) as usize),
@@ -358,6 +391,11 @@ pub fn foes(view: &View, game: &Game) {
         }
         outline(view, sheet, pose, placing, Color::new(1.0, 0.72, 0.62, 0.45));
         sheet.draw(pose, placing);
+        if foe.alive() && !world.in_light(foe) {
+            gl_use_material(&view.assets.solid);
+            sheet.draw(pose, Placing { tint: Color::new(0.03, 0.01, 0.06, 0.96), ..placing });
+            gl_use_default_material();
+        }
         if foe.flash > 0.0 {
             gl_use_material(&view.assets.solid);
             sheet.draw(pose, Placing { tint: fade(WHITE, (foe.flash / 0.12) * 0.75), ..placing });
@@ -365,6 +403,42 @@ pub fn foes(view: &View, game: &Game) {
         }
         overhead(view, foe);
     }
+}
+
+/// Where the eyes are, from the feet of a foe facing right.
+fn eyes(breed: Breed) -> Vec2 {
+    match breed {
+        Breed::Wolf | Breed::RedWolf => vec2(25.0, -35.0),
+        Breed::Crow => vec2(8.0, -11.0),
+        Breed::Eater => vec2(12.0, -84.0),
+        _ => vec2(6.0, -48.0),
+    }
+}
+
+/// All that shows of a foe in the dark.
+pub fn stares(view: &View, game: &Game) {
+    let world = &game.world;
+    if world.player.flame.is_none() {
+        return;
+    }
+    gl_use_material(&view.assets.light);
+    for foe in world.foes.iter().filter(|f| f.alive() && !world.in_light(f)) {
+        let off = eyes(foe.breed);
+        let (x, y) = (foe.body.x + off.x * foe.facing, foe.body.y + off.y);
+        let size = scale_of(foe.breed);
+        view.glow(x, y, 13.0 * size, fade(RED, 0.8));
+        for side in [-2.0, 2.0] {
+            let at = view.at(x + side * size - size, y - size);
+            draw_rectangle(
+                at.x,
+                at.y,
+                2.0 * size * view.scale,
+                1.6 * size * view.scale,
+                Color::new(1.0, 0.5, 0.35, 1.0),
+            );
+        }
+    }
+    gl_use_default_material();
 }
 
 /// Health bar and dizzy stars.

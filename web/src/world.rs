@@ -2,8 +2,10 @@
 //! Distances are pixels and times are seconds.
 pub use crate::body::STEP;
 use crate::body::{Body, Platform, Ride};
+use crate::flame::HEART_GAIN;
+pub use crate::flame::{sight, Lamp, FULL_FLAME, LAMP_LIGHT, SLASH_COST, SPARK_COST};
 pub use crate::foes::{Attack, Breed, Foe, Mood, CORPSE};
-use crate::level::{tile_at, Level, INFO, SCROLLS, TILE};
+use crate::level::{tile_at, Level, FLAME, INFO, SCROLLS, TILE};
 pub use crate::player::{Player, COMBO, DASH_TIME, DEATH_TIME, FULL_FOCUS, MAX_STARS, SPECIAL_TIME};
 
 const ROCK_SPEED: f32 = 150.0;
@@ -90,6 +92,15 @@ pub enum Kind {
     SealOpens,
     Loose,
     Bolt,
+    /// Something that feeds the flame.
+    Fuel,
+    LampLit,
+    LampOut,
+    PlankShows,
+    /// A blow that the dark swallowed.
+    Swallowed,
+    /// The Lamp Eater caught with his mouth full.
+    Caught,
 }
 
 /// Something the renderer should show or play, and where it happened.
@@ -113,6 +124,11 @@ impl Difficulty {
 
     pub fn health(self) -> i32 {
         [10, 7, 5][self as usize]
+    }
+
+    /// Flame lost for each heart a hit would cost.
+    pub(crate) fn burns(self) -> f32 {
+        [14.0, 20.0, 28.0][self as usize]
     }
 
     pub(crate) fn speed(self) -> f32 {
@@ -154,6 +170,8 @@ pub struct Seal {
     pub col: i32,
     pub from: i32,
     pub left: usize,
+    /// Lamps that still have to be lit as well.
+    pub dark: usize,
 }
 
 impl Seal {
@@ -208,6 +226,7 @@ pub struct World {
     pub seals: Vec<Seal>,
     pub spikes: Vec<Spike>,
     pub bolts: Vec<Bolt>,
+    pub lamps: Vec<Lamp>,
     pub coins: Vec<(f32, f32)>,
     pub hearts: Vec<(f32, f32)>,
     pub scrolls: Vec<(f32, f32)>,
@@ -253,7 +272,10 @@ impl World {
         let spots = |tile| level.find(tile).into_iter().map(corner).collect::<Vec<_>>();
 
         let start = level.find(b'P')[0];
-        let player = Player::new(start.0, start.1, difficulty.health());
+        let mut player = Player::new(start.0, start.1, difficulty.health());
+        if number == FLAME {
+            player = player.with_flame();
+        }
         let mut foes = Vec::new();
         for tile in *b"wrntcsB" {
             let breed = Breed::from_tile(tile, number).expect("enemy tile");
@@ -278,7 +300,7 @@ impl World {
             .into_iter()
             .map(|col| {
                 let from = *starts.iter().rfind(|c| **c < col).expect("start of the sealed stretch");
-                Seal { col, from, left: usize::MAX }
+                Seal { col, from, left: usize::MAX, dark: 0 }
             })
             .collect();
         let spikes = spots(b'v')
@@ -308,6 +330,7 @@ impl World {
             seals,
             spikes,
             bolts,
+            lamps: level.find(b'l').into_iter().map(|(col, row)| Lamp::at_tile(col, row)).collect(),
             coins_total: coins.len(),
             coins,
             hearts: spots(b'h'),
@@ -355,6 +378,7 @@ impl World {
             }
         }
         self.step_player(input);
+        self.step_flame();
         self.wake_boss();
         self.step_foes();
         self.open_seals();
@@ -387,6 +411,9 @@ impl World {
         player.stars = old.stars.max(5);
         player.swing_id = old.swing_id;
         player.invulnerable = 1.5;
+        if old.flame.is_some() {
+            player = player.with_flame();
+        }
         self.player = player;
         self.foes.retain(|f| f.alive() && !f.is_summoned());
         self.foes.iter_mut().for_each(Foe::reset);
@@ -419,7 +446,8 @@ impl World {
 
     pub fn final_score(&self) -> u32 {
         let spare = (INFO[self.number - 1].par * 1.5 - self.time).max(0.0) as u32;
-        let bonus = self.player.health as u32 * 100 + spare * 20 + self.scrolls_found() as u32 * 500;
+        let health = self.player.flame.map_or(self.player.health as u32 * 100, |f| f as u32 * 7);
+        let bonus = health + spare * 20 + self.scrolls_found() as u32 * 500;
         (self.score + bonus).saturating_sub(self.deaths * 500)
     }
 
@@ -439,13 +467,18 @@ impl World {
     }
 
     pub(crate) fn gain_focus(&mut self, amount: f32) {
-        self.player.focus = (self.player.focus + amount).min(FULL_FOCUS);
+        if self.player.flame.is_some() {
+            self.gain_flame(amount * 0.6);
+        } else {
+            self.player.focus = (self.player.focus + amount).min(FULL_FOCUS);
+        }
     }
 
     fn wake_boss(&mut self) {
-        let Some((left, _)) = self.arena else { return };
+        let Some((left, right)) = self.arena else { return };
         if !self.boss_awake && self.player.alive() && self.player.body.x > left + 110.0 {
             self.boss_awake = true;
+            self.snuff(left, right);
             let (x, y) = self.boss().map_or((0.0, 0.0), |b| (b.body.x, b.body.middle()));
             self.emit(Kind::BossWakes, x, y, 0.0);
         }
@@ -455,8 +488,10 @@ impl World {
         for i in 0..self.seals.len() {
             let seal = &self.seals[i];
             let left = self.foes.iter().filter(|f| seal.holds(f)).count();
-            self.seals[i].left = left;
-            if left == 0 {
+            let inside = self.seals[i].from..self.seals[i].col;
+            let dark = self.lamps.iter().filter(|l| !l.lit && inside.contains(&tile_at(l.x))).count();
+            (self.seals[i].left, self.seals[i].dark) = (left, dark);
+            if left + dark == 0 {
                 let col = self.seals[i].col;
                 for row in
                     (0..self.level.rows).filter(|&r| self.level.tile(col, r) == b'|').collect::<Vec<_>>()
@@ -467,7 +502,7 @@ impl World {
                 self.emit(Kind::SealOpens, (col as f32 + 0.5) * TILE, y, 0.0);
             }
         }
-        self.seals.retain(|s| s.left > 0);
+        self.seals.retain(|s| s.left + s.dark > 0);
     }
 
     fn step_spikes(&mut self) {
@@ -577,6 +612,8 @@ impl World {
                 shot.life = 0.0;
             } else if shot.hostile {
                 self.shot_meets_player(shot);
+            } else if self.player.flame.is_some() && self.kindle(shot.x - 8.0, shot.y - 8.0, 16.0, 16.0) {
+                shot.life = 0.0;
             } else {
                 let hit = self
                     .foes
@@ -646,13 +683,16 @@ impl World {
             self.emit(Kind::Scroll, x + 16.0, y + 16.0, 0.0);
         }
         // Hearts and stars stay where they are until they are needed.
-        if self.player.health < self.player.max_health {
+        let hurt = self.player.flame.map_or(self.player.health < self.player.max_health, |f| f < 80.0);
+        if hurt {
             if let Some((x, y)) = take(&mut self.hearts) {
+                self.gain_flame(HEART_GAIN);
                 self.player.health = (self.player.health + 2).min(self.player.max_health);
-                self.emit(Kind::Heart, x + 16.0, y + 16.0, 0.0);
+                let kind = if self.player.flame.is_some() { Kind::Fuel } else { Kind::Heart };
+                self.emit(kind, x + 16.0, y + 16.0, 0.0);
             }
         }
-        if self.player.stars < MAX_STARS {
+        if self.player.stars < MAX_STARS && self.player.flame.is_none() {
             if let Some((x, y)) = take(&mut self.drops) {
                 self.player.stars = (self.player.stars + 3).min(MAX_STARS);
                 self.emit(Kind::Stars, x + 16.0, y + 16.0, 0.0);
@@ -664,6 +704,7 @@ impl World {
             let (x, y) = (*x + 16.0, *y + TILE);
             self.respawn = (x, y);
             self.player.health = self.player.max_health;
+            self.gain_flame(FULL_FLAME);
             self.player.stars = self.player.stars.max(5);
             self.emit(Kind::Shrine, x, y - 20.0, 0.0);
         }

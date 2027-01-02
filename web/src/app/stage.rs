@@ -1,12 +1,12 @@
 //! The level itself: scenery, ground, props, light and weather.
-use super::assets::{Placing, Pose};
-use super::effects::{CREAM, GOLD, JADE, RED};
+use super::assets::{look, Placing, Pose};
+use super::effects::{CREAM, FIRE, GOLD, JADE, RED};
 use super::view::{fade, View, INK};
 use super::Game;
 use macroquad::prelude::*;
 use stirling_samurai::body::Ride;
-use stirling_samurai::level::{Level, TILE};
-use stirling_samurai::world::{BOLT_WARNING, LOOSE_TIME, ROCK_RADIUS};
+use stirling_samurai::level::{Level, FLAME, TILE};
+use stirling_samurai::world::{sight, ShotKind, BOLT_WARNING, LAMP_LIGHT, LOOSE_TIME, ROCK_RADIUS};
 
 /// The scenery of the last level also stands behind the menus.
 pub const DUSK: usize = 9;
@@ -43,6 +43,7 @@ fn mood(number: usize) -> Mood {
         5 => (Weather::Dust, Color::new(0.02, 0.01, 0.08, 0.22), 1.0),
         6 => (Weather::Rain, Color::new(0.05, 0.12, 0.20, 0.12), 0.7),
         7 => (Weather::Embers, Color::new(0.25, 0.04, 0.02, 0.12), 0.8),
+        FLAME => (Weather::Dust, Color::new(0.0, 0.0, 0.0, 0.0), 0.5),
         8 => (Weather::Rain, Color::new(0.04, 0.02, 0.16, 0.14), 0.85),
         _ => (Weather::Petals, Color::new(0.25, 0.02, 0.10, 0.12), 0.8),
     };
@@ -59,7 +60,7 @@ fn hash(n: u32) -> f32 {
 
 pub fn scenery(view: &View, number: usize, scroll: f32) {
     let time = get_time() as f32;
-    for (i, layer) in view.assets.scenery[number - 1].iter().enumerate() {
+    for (i, layer) in view.assets.scenery(number).iter().enumerate() {
         let w = layer.texture.width() / layer.texture.height() * view.frame.h;
         let shift = ((scroll * layer.speed + time * layer.drift) * view.scale).rem_euclid(w);
         let mut x = view.frame.x - shift;
@@ -206,7 +207,7 @@ fn ground(view: &View, game: &Game) {
                     // Rock gets darker with depth.
                     let tone = 1.0 - buried(level, col, row) as f32 * 0.16;
                     // The rock repeats every two tiles.
-                    let part = (world.number as i32 - 1) * 4 + (row & 1) * 2 + (col & 1);
+                    let part = (look(world.number) as i32 - 1) * 4 + (row & 1) * 2 + (col & 1);
                     let inset = 0.02;
                     let source = Rect::new(
                         sides as f32 * TILE + inset,
@@ -233,6 +234,8 @@ fn ground(view: &View, game: &Game) {
                 }
                 b'|' => view.prop(&props.seal, x, y, fade(WHITE, near(x))),
                 b'=' => view.prop(&props.plank, x, y, WHITE),
+                // The promise of a plank, until a lamp brings it out of the dark.
+                b'i' => view.prop(&props.plank, x, y, Color::new(0.45, 0.5, 0.9, 0.3)),
                 b'^' => view.prop(&props.spikes, x, y, WHITE),
                 b'O' => view.prop(&props.launcher, x, y, WHITE),
                 b'L' => view.prop(&props.lantern, x + 4.0, y + TILE - 47.0, WHITE),
@@ -304,10 +307,16 @@ fn seals(view: &View, game: &Game) {
     for seal in &game.world.seals {
         let x = (seal.col as f32 + 0.5) * TILE;
         let near = ((330.0 - (x - body.x).abs()) / 70.0).clamp(0.0, 1.0);
-        if near == 0.0 || !(1..100).contains(&seal.left) {
+        if near == 0.0 || seal.left >= 100 {
             continue;
         }
-        let text = if seal.left == 1 { "1 enemy left".into() } else { format!("{} enemies left", seal.left) };
+        let some = |n: usize, one: &str, more: &str| match n {
+            0 => None,
+            1 => Some(format!("1 {one}")),
+            _ => Some(format!("{n} {more}")),
+        };
+        let what = [some(seal.left, "enemy", "enemies"), some(seal.dark, "dark lamp", "dark lamps")];
+        let text = what.into_iter().flatten().collect::<Vec<_>>().join(", ") + " left";
         let w = view.measure(&text, 18.0) + 18.0;
         let at =
             vec2((x - view.camera.x - w / 2.0).clamp(6.0, view.size.x - w - 6.0), body.y - view.camera.y);
@@ -346,6 +355,19 @@ fn lightning(view: &View, game: &Game) {
     }
 }
 
+/// A flame standing on a point.
+fn flame(view: &View, x: f32, y: f32, size: f32) {
+    let fire = &view.assets.fire;
+    let placing = Placing {
+        at: view.at(x, y),
+        scale: Vec2::splat(size * view.scale),
+        facing: 1.0,
+        angle: 0.0,
+        tint: WHITE,
+    };
+    fire.draw(fire.looped(Pose::Idle, get_time() as f32 + x * 0.013, 0.09), placing);
+}
+
 fn furniture(view: &View, game: &Game) {
     let world = &game.world;
     let props = &view.assets.props;
@@ -363,6 +385,12 @@ fn furniture(view: &View, game: &Game) {
     for (x, y, lit) in &world.shrines {
         let texture = if *lit { &props.shrine_lit } else { &props.shrine };
         view.prop(texture, *x, y + TILE - 48.0, WHITE);
+    }
+    for lamp in &world.lamps {
+        view.prop(&props.lamp, lamp.x - 12.0, lamp.y, WHITE);
+        if lamp.lit {
+            flame(view, lamp.x, lamp.y + 5.0, 0.85);
+        }
     }
     for (x, y, _) in &world.hints {
         view.prop(&props.sign, *x, y + TILE - 40.0, WHITE);
@@ -383,6 +411,10 @@ fn pickups(view: &View, game: &Game) {
     }
     let hurt = world.player.health < world.player.max_health;
     for (x, y) in &world.hearts {
+        if world.player.flame.is_some() {
+            flame(view, x + 16.0, y + 28.0 + bob(*x), 0.9);
+            continue;
+        }
         let beat = 24.0 + (time * 5.0).sin() * 1.5;
         let at = view.at(x + 16.0 - beat / 2.0, y + 16.0 - beat / 2.0 + bob(*x));
         view.picture(
@@ -416,10 +448,15 @@ fn missiles(view: &View, game: &Game) {
         draw_texture_ex(&props.rock, at.x - size / 2.0, at.y - size / 2.0, WHITE, params);
     }
     for shot in &game.world.shots {
-        let color = if shot.hostile { RED } else { JADE };
+        let burns = !shot.hostile && game.world.player.flame.is_some();
+        let color = match shot.hostile {
+            true => RED,
+            false if burns => FIRE,
+            false => JADE,
+        };
         let back = -shot.vx.signum();
         gl_use_material(&view.assets.light);
-        if shot.kind == stirling_samurai::world::ShotKind::Wave {
+        if shot.kind == ShotKind::Wave {
             let rise = 1.0 + (time * 30.0).sin() * 0.15;
             view.glow(shot.x, shot.y + 4.0, 34.0, fade(color, shot.life * 2.0));
             for i in 0..4 {
@@ -434,7 +471,7 @@ fn missiles(view: &View, game: &Game) {
                 );
             }
         } else {
-            view.glow(shot.x, shot.y, 16.0, fade(color, 0.8));
+            view.glow(shot.x, shot.y, if burns { 34.0 } else { 16.0 }, fade(color, 0.8));
             let (from, to) = (
                 view.at(shot.x, shot.y),
                 view.at(shot.x + back * 26.0, shot.y - shot.vy / shot.vx.abs() * 26.0),
@@ -442,7 +479,7 @@ fn missiles(view: &View, game: &Game) {
             draw_line(from.x, from.y, to.x, to.y, 2.0 * view.scale, fade(color, 0.5));
         }
         gl_use_default_material();
-        if shot.kind != stirling_samurai::world::ShotKind::Wave {
+        if shot.kind != ShotKind::Wave && !burns {
             let size = 15.0 * view.scale;
             let at = view.at(shot.x, shot.y) - size / 2.0;
             let params = DrawTextureParams {
@@ -453,6 +490,61 @@ fn missiles(view: &View, game: &Game) {
             draw_texture_ex(&props.star, at.x, at.y, WHITE, params);
         }
     }
+}
+
+/// Hides whatever no light reaches, in the level where the sword carries the light.
+fn darkness(view: &View, game: &Game) {
+    let world = &game.world;
+    let Some(flame) = world.player.flame else { return };
+    let time = get_time() as f32;
+    let flicker = |x: f32| 1.0 + 0.025 * (time * 9.0 + x).sin() * (time * 5.3 + x * 0.3).sin();
+    let dark = &view.assets.dark;
+    set_camera(&Camera2D {
+        target: view.camera + view.size / 2.0,
+        zoom: 2.0 / view.size,
+        render_target: Some(dark.clone()),
+        ..Default::default()
+    });
+    clear_background(Color::new(0.07, 0.07, 0.15, 1.0));
+    gl_use_material(&view.assets.light);
+    let shine = |x: f32, y: f32, radius: f32, color: Color| {
+        let r = radius * flicker(x);
+        let params = DrawTextureParams { dest_size: Some(Vec2::splat(r * 2.0)), ..Default::default() };
+        draw_texture_ex(&view.assets.pool, x - r, y - r, color, params);
+    };
+    let warm = Color::new(1.0, 0.80, 0.58, 1.0);
+    let body = &world.player.body;
+    shine(body.x, body.middle(), sight(flame), warm);
+    for lamp in &world.lamps {
+        if lamp.lit {
+            shine(lamp.x, lamp.y, LAMP_LIGHT * 1.15, warm);
+        } else {
+            shine(lamp.x, lamp.y + 8.0, 34.0, Color::new(0.35, 0.40, 0.75, 1.0));
+        }
+    }
+    for (x, y, lit) in &world.shrines {
+        shine(x + 16.0, y + 8.0, if *lit { 150.0 } else { 46.0 }, if *lit { warm } else { fade(warm, 0.5) });
+    }
+    for (x, y) in world.scrolls.iter().chain(&world.hearts) {
+        shine(x + 16.0, y + 16.0, 52.0, warm);
+    }
+    for (x, y) in &world.coins {
+        shine(x + 16.0, y + 16.0, 22.0, fade(warm, 0.7));
+    }
+    for (x, y, _) in &world.hints {
+        shine(x + 16.0, y + 10.0, 40.0, fade(warm, 0.5));
+    }
+    for shot in &world.shots {
+        let color = if shot.hostile { Color::new(1.0, 0.35, 0.3, 0.8) } else { warm };
+        shine(shot.x, shot.y, if shot.hostile { 50.0 } else { 120.0 }, color);
+    }
+    if !world.has_boss() || world.boss_down {
+        shine(world.gate.0 + 16.0, world.gate.1 - 16.0, 130.0, warm);
+    }
+    set_default_camera();
+    gl_use_material(&view.assets.shade);
+    view.picture(&dark.texture, view.frame.point(), view.frame.size(), WHITE);
+    gl_use_default_material();
 }
 
 fn lights(view: &View, game: &Game) {
@@ -470,6 +562,14 @@ fn lights(view: &View, game: &Game) {
                 view.glow(x, y, radius, fade(color, 0.55 * flicker(x)));
             }
         }
+    }
+    if let Some(flame) = world.player.flame {
+        let body = &world.player.body;
+        view.glow(body.x, body.middle(), sight(flame) * 0.9, fade(FIRE, 0.22 * flicker(0.0)));
+    }
+    for lamp in world.lamps.iter().filter(|l| l.lit && seen(l.x)) {
+        view.glow(lamp.x, lamp.y, LAMP_LIGHT, fade(FIRE, 0.2));
+        view.glow(lamp.x, lamp.y - 6.0, 70.0, fade(LAMP, 0.5 * flicker(lamp.x)));
     }
     for (x, y, lit) in &world.shrines {
         if *lit && seen(*x) {
@@ -560,7 +660,9 @@ pub fn draw(view: &View, game: &Game, explain: &dyn Fn(&str) -> String) {
     super::cast::player(view, game);
     missiles(view, game);
     view.cover(mood(number).shade);
+    darkness(view, game);
     lights(view, game);
+    super::cast::stares(view, game);
     super::cast::blades(view, game);
     sparks(view, game);
     weather(view, number, view.camera, true);

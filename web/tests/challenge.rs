@@ -1,5 +1,5 @@
 //! Simple scripted players, to keep the game from being too easy.
-use stirling_samurai::level::LEVELS;
+use stirling_samurai::level::{FLAME, LEVELS};
 use stirling_samurai::world::*;
 
 /// Holds right, jumps at whatever is in the way and swings now and then.
@@ -23,7 +23,7 @@ fn careless(world: &World, step: u32) -> Input {
 
 #[test]
 fn nobody_runs_past_the_enemies() {
-    for number in 1..=LEVELS {
+    for number in (1..=LEVELS).chain([FLAME]) {
         let mut world = World::new(number, Difficulty::Samurai);
         let sealed: usize = world.foes.iter().filter(|f| world.seals.iter().any(|s| s.holds(f))).count();
         assert!(
@@ -34,6 +34,7 @@ fn nobody_runs_past_the_enemies() {
         for step in 0..(120.0 / STEP) as u32 {
             world.step(careless(&world, step));
             world.player.health = 7;
+            world.player.flame = world.player.flame.map(|_| 50.0);
             world.events.clear();
             let first = world.seals.first();
             assert!(

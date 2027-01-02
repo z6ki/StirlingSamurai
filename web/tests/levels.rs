@@ -1,6 +1,6 @@
 //! Searches real play for proof that every level works.
 use std::collections::{HashMap, HashSet, VecDeque};
-use stirling_samurai::level::{Level, LEVELS};
+use stirling_samurai::level::{Level, FLAME, LEVELS};
 use stirling_samurai::world::*;
 
 fn side(dir: i32) -> Input {
@@ -161,7 +161,10 @@ fn win(number: usize, difficulty: Difficulty) -> (World, Vec<Input>) {
             all.push(Input { dash_pressed: true, ..run });
             all.push(Input { jump: true, ..run });
             all.push(Input { jump: true, jump_pressed: true, ..run });
-            all.push(Input { special_pressed: true, throw_pressed: true, ..run });
+            all.push(Input { special_pressed: true, throw_pressed: number != FLAME, ..run });
+            if number == FLAME {
+                all.push(Input { throw_pressed: true, ..run });
+            }
         }
         all
     };
@@ -180,11 +183,16 @@ fn win(number: usize, difficulty: Difficulty) -> (World, Vec<Input>) {
                 };
                 let near =
                     |f: &Foe| (steps(f.body.x, f.body.y) - steps(b.x, b.y)).abs().max((f.body.x - b.x).abs());
-                left = 6000.0 * w.seals.len() as f32 - 2500.0
+                left = 6000.0 * w.seals.len() as f32 - if number == FLAME { 5500.0 } else { 2500.0 }
                     + (0..16).filter_map(|row| far.get(&(seal.from, row))).min().copied().unwrap_or(0) as f32
                         * 32.0
+                    + w.lamps
+                        .iter()
+                        .filter(|l| !l.lit && (seal.from..seal.col).contains(&((l.x / 32.0) as i32)))
+                        .map(|l| 500.0 + (l.x - b.x).abs() * 0.5)
+                        .sum::<f32>()
                     + group().map(|f| f.health as f32 * 100.0).sum::<f32>()
-                    + group().map(near).fold(900.0, f32::min) * 0.8;
+                    + if seal.left > 0 { group().map(near).fold(900.0, f32::min) * 0.8 } else { 0.0 };
             }
         }
         if let Some(boss) = w.boss() {
@@ -195,7 +203,21 @@ fn win(number: usize, difficulty: Difficulty) -> (World, Vec<Input>) {
                 left += 6000.0;
             }
         }
-        -left + w.player.health as f32 * 70.0 + w.slain as f32 * 60.0 + w.player.focus * 0.3
+        -left
+            + w.player.flame.unwrap_or(0.0) * 4.0
+            + match w.arena.filter(|_| w.boss_awake && number == FLAME) {
+                // One burning lamp is enough to cut him by, and he puts them all out when enraged.
+                Some((from, to)) => {
+                    let gap = |l: &&Lamp| if l.lit { 0.0 } else { 300.0 + (l.x - b.x).abs() };
+                    let inside = w.lamps.iter().filter(|l| l.x > from && l.x < to);
+                    7000.0 - inside.map(|l| gap(&l)).fold(1500.0, f32::min)
+                        + if w.boss().is_some_and(|f| f.enraged) { 2000.0 } else { 0.0 }
+                }
+                None => w.lamps.iter().filter(|l| l.lit).count() as f32 * 700.0,
+            }
+            + w.player.health as f32 * 70.0
+            + w.slain as f32 * 60.0
+            + w.player.focus * 0.3
             - if w.player.alive() { 0.0 } else { 1e6 }
     };
     let mut beam = vec![(start, Vec::<u8>::new())];
@@ -262,6 +284,7 @@ fn every_level_can_be_won_with_enemies_on() {
     let results: Vec<String> = std::thread::scope(|s| {
         let only = std::env::var("LEVEL").ok().and_then(|n| n.parse::<usize>().ok());
         let runs: Vec<_> = (1..=LEVELS)
+            .chain([FLAME])
             .filter(move |n| only.is_none_or(|o| o == *n))
             .flat_map(|n| [(n, Difficulty::Samurai), (n, Difficulty::Master)])
             .map(|(n, d)| {

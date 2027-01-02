@@ -123,6 +123,9 @@ impl Save {
             time: (world.time * 10.0) as u32,
             scrolls: world.scrolls_taken,
         };
+        if world.number > LEVELS {
+            return false;
+        }
         // The setting may have changed since the level began.
         let slot = &mut self.all[world.difficulty as usize][world.number - 1];
         let old = slot.unwrap_or(Record { time: u32::MAX, ..Default::default() });

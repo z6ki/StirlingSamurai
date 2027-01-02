@@ -258,6 +258,16 @@ def lantern(d):
     d.rectangle([10, 2, 14, 6], fill=STONE)
 
 
+def lamp(d):
+    """A stone bowl of oil on a post. The game adds the flame."""
+    d.rectangle([5, 31, 18, 34], fill=DIM)
+    d.rectangle([9, 11, 14, 31], fill=STONE)
+    d.rectangle([13, 11, 14, 31], fill=DIM)
+    d.polygon([(2, 4), (21, 4), (17, 11), (6, 11)], fill=STONE)
+    d.line([(2, 4), (21, 4)], fill=PALE)
+    d.rectangle([10, 1, 13, 4], fill=INK)
+
+
 def shrine(lit):
     def paint(d):
         d.rectangle([3, 42, 29, 47], fill=DIM)
@@ -767,7 +777,7 @@ if __name__ == "__main__":
     for name, sheet in everyone():
         sheet.save(OUT / f"{name}.png", optimize=True)
     for name, w, h, paint in [
-        ("gate", 97, 110, gate), ("lantern", 24, 47, lantern), ("shrine", 32, 48, shrine(False)),
+        ("gate", 97, 110, gate), ("lantern", 24, 47, lantern), ("lamp", 24, 36, lamp), ("shrine", 32, 48, shrine(False)),
         ("shrine_lit", 32, 48, shrine(True)), ("scroll", 24, 24, scroll), ("star", 17, 17, star),
         ("spikes", 32, 32, spikes), ("plank", 32, 10, plank), ("carriage", 96, 16, carriage),
         ("cracked", 32, 32, cracked), ("sign", 31, 40, sign), ("launcher", 32, 32, launcher),
