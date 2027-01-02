@@ -181,7 +181,12 @@ impl Audio {
             Kind::SealOpens => &[(Cue::Seal, 0.7)],
             Kind::Loose => &[(Cue::Loose, 0.6)],
             Kind::Bolt => &[(Cue::Thunder, 0.7)],
-            Kind::Fell => &[],
+            Kind::Fuel => &[(Cue::Heart, 0.5)],
+            Kind::LampLit => &[(Cue::Shrine, 0.45)],
+            Kind::LampOut => &[(Cue::Dash, 0.6), (Cue::Growl, 0.35)],
+            Kind::Swallowed => &[(Cue::Blocked, 0.3)],
+            Kind::Caught => &[(Cue::Parry, 0.7), (Cue::Howl, 0.5)],
+            Kind::PlankShows | Kind::Fell => &[],
         };
         for (cue, volume) in cues {
             self.cue(*cue, volume * near);

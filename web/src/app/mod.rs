@@ -16,7 +16,7 @@ use effects::Effects;
 use macroquad::prelude::*;
 use menus::{PauseChoice, SettingsChoice, TitleChoice};
 use save::Save;
-use stirling_samurai::level::LEVELS;
+use stirling_samurai::level::{FLAME, LEVELS};
 use stirling_samurai::synth::{Cue, Track};
 use stirling_samurai::world::{Difficulty, Input, Kind, World, DEATH_TIME, STEP};
 use view::{fade, picture_size, View, INK};
@@ -166,7 +166,7 @@ impl Game {
         self.brief = self.screen == Screen::Paused;
         // The boss tune is made while the player is on the way there.
         let tracks = [Track::for_level(number), Track::Boss];
-        audio.prepare(&tracks[..if number.is_multiple_of(3) { 2 } else { 1 }]);
+        audio.prepare(&tracks[..if number.is_multiple_of(3) || number == FLAME { 2 } else { 1 }]);
         audio.music(Some(tracks[0]));
         self.world = World::new(number, self.save.difficulty);
         self.reset_view();
@@ -260,6 +260,7 @@ impl Game {
         let pose = cast::player_pose(self.world.time, &self.world.player);
         if pace > 0.0 {
             self.effects.follow(&self.world.player, pose, dt * pace);
+            self.effects.burn(&self.world.player, dt * pace);
             self.effects.smoulder(&self.world, dt * pace);
         }
         let body = &self.world.player.body;
@@ -293,6 +294,10 @@ impl Game {
             if far < 1.0 {
                 audio.play(event.kind, far.max(0.0));
                 self.effects.show(event);
+                if event.kind == Kind::Special && self.world.player.flame.is_some() {
+                    self.effects.flash = fade(effects::FIRE, 0.3);
+                    self.effects.rings.iter_mut().for_each(|r| r.color = effects::FIRE);
+                }
             }
             match event.kind {
                 Kind::BossWakes => {
@@ -351,12 +356,21 @@ fn frame(game: &mut Game, assets: &Assets, controls: &Controls, audio: &mut Audi
     let view = View::new(assets, camera, game.touch);
     clear_background(INK);
     if in_level {
-        stage::draw(&view, game, &|text| controls.explain(text));
+        let burns = game.world.player.flame.is_some() && controls.device == Device::Touch;
+        stage::draw(&view, game, &|text| {
+            let text = controls.explain(text);
+            if burns {
+                text.replace("STAR", "SPARK").replace("SPIRIT", "FIRE")
+            } else {
+                text
+            }
+        });
     }
 
     match game.screen {
         Screen::Title => match menus::title(&view, game, controls) {
             Some(TitleChoice::Continue) => game.start_level(game.save.next_level(), audio),
+            Some(TitleChoice::Flame) => game.start_level(FLAME, audio),
             Some(TitleChoice::New) => {
                 game.show(Screen::Difficulty);
                 game.cursor = game.save.difficulty as usize;
@@ -480,7 +494,9 @@ fn frame(game: &mut Game, assets: &Assets, controls: &Controls, audio: &mut Audi
         },
         Screen::Result => {
             if menus::result(&view, game, controls) {
-                if game.world.number < LEVELS {
+                if game.world.number == FLAME {
+                    game.leave(audio);
+                } else if game.world.number < LEVELS {
                     game.start_level(game.world.number + 1, audio);
                 } else {
                     audio.prepare(&[Track::Title]);

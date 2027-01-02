@@ -8,7 +8,7 @@ use super::stage::DUSK;
 use super::view::{fade, View, INK};
 use super::{clock, full_screen, FullScreen, Game};
 use macroquad::prelude::*;
-use stirling_samurai::level::{ENDING, INFO, LEVELS, OPENING, SCROLLS};
+use stirling_samurai::level::{ENDING, FLAME, INFO, LEVELS, OPENING, SCROLLS};
 use stirling_samurai::world::Difficulty;
 
 /// Height of each of `count` rows that start at `top`.
@@ -149,6 +149,8 @@ pub fn install(view: &View, controls: &Controls) -> bool {
 }
 
 pub enum TitleChoice {
+    /// The level where the sword carries a flame.
+    Flame,
     Continue,
     New,
     Levels,
@@ -184,6 +186,7 @@ pub fn title(view: &View, game: &mut Game, controls: &Controls) -> Option<TitleC
         rows.push(text);
         choices.push(choice);
     };
+    add(format!("New: {}", INFO[FLAME - 1].name), TitleChoice::Flame);
     if game.save.records().iter().any(Option::is_some) {
         let next = game.save.next_level();
         add(format!("Continue: {}", INFO[next - 1].name), TitleChoice::Continue);
@@ -260,7 +263,7 @@ pub fn levels(view: &View, game: &mut Game, controls: &Controls) -> Option<usize
             }
         }
         // A small window onto each level's scenery.
-        for layer in &view.assets.scenery[i] {
+        for layer in view.assets.scenery(i + 1) {
             let tall = layer.texture.height();
             let params = DrawTextureParams {
                 dest_size: Some(vec2(w, thumb) * view.scale),
@@ -628,7 +631,8 @@ pub fn card(view: &View, game: &Game, controls: &Controls) -> bool {
     let shown = (game.since * 4.0).min(1.0);
     view.cover(INK);
     let (x, y) = (view.size.x / 2.0, view.size.y * 0.40);
-    view.centred(&format!("Level {number}"), x, y - 40.0, 24.0, fade(GOLD, shown));
+    let above = if number == FLAME { "Prototype".into() } else { format!("Level {number}") };
+    view.centred(&above, x, y - 40.0, 24.0, fade(GOLD, shown));
     view.centred(INFO[number - 1].name, x, y, 50.0, fade(CREAM, shown));
     view.block(x - 90.0, y + 14.0, 180.0 * shown, 2.0, RED);
     if game.brief {

@@ -7,6 +7,8 @@ use stirling_samurai::world::{Event, Kind, Player, World};
 pub const CREAM: Color = Color::new(0.98, 0.94, 0.86, 1.0);
 pub const GOLD: Color = Color::new(1.0, 0.82, 0.25, 1.0);
 pub const RED: Color = Color::new(0.90, 0.16, 0.18, 1.0);
+/// The flame the sword carries.
+pub const FIRE: Color = Color::new(1.0, 0.55, 0.16, 1.0);
 pub const JADE: Color = Color::new(0.45, 0.95, 0.85, 1.0);
 const BLOOD: Color = Color::new(0.80, 0.08, 0.12, 1.0);
 const STEEL: Color = Color::new(0.85, 0.93, 1.0, 1.0);
@@ -264,6 +266,28 @@ impl Effects {
                 self.burst(at, Burst { count: 14, color: RED, fall: -90.0, ..ROUND });
                 self.label(at - vec2(0.0, 12.0), "+2", RED, 20.0);
             }
+            Kind::Fuel | Kind::LampLit => {
+                let flames =
+                    Burst { count: 24, color: FIRE, speed: 150.0, fall: -130.0, bright: true, ..ROUND };
+                self.burst(at, flames);
+                self.ring(at, 60.0, FIRE);
+            }
+            Kind::LampOut => {
+                self.burst(at, Burst { count: 14, speed: 40.0, fall: -60.0, ..dust });
+                self.ring(at, 50.0, Color::new(0.45, 0.35, 0.9, 1.0));
+            }
+            Kind::PlankShows => self.burst(at, Burst { count: 5, color: FIRE, bright: true, ..dust }),
+            Kind::Swallowed => {
+                self.burst(at, Burst { color: FEATHER, ..ROUND });
+                self.label(at - vec2(0.0, 30.0), "Too dark", STEEL, 20.0);
+            }
+            Kind::Caught => {
+                self.burst(at, Burst { count: 30, color: FIRE, speed: 380.0, ..metal });
+                self.ring(at, 80.0, FIRE);
+                self.label(at - vec2(0.0, 44.0), "CAUGHT", GOLD, 26.0);
+                self.slow = 0.3;
+                self.hit(0.1, 7.0);
+            }
             Kind::Stars => self.label(at - vec2(0.0, 12.0), "+3 stars", STEEL, 18.0),
             Kind::Scroll => {
                 self.burst(at, Burst { count: 30, color: GOLD, speed: 200.0, bright: true, ..ROUND });
@@ -365,6 +389,16 @@ impl Effects {
             fall: -15.0,
             bright: true,
         });
+    }
+
+    /// The sword's flame gives off sparks, more of them the stronger it is.
+    pub fn burn(&mut self, player: &Player, dt: f32) {
+        let Some(flame) = player.flame.filter(|_| player.alive()) else { return };
+        if gen_range(0.0, 1.0) < dt * (6.0 + flame * 0.3) {
+            let along = gen_range(10.0, 34.0);
+            let at = vec2(player.body.x + player.facing * along, player.body.y - 26.0 - along * 0.3);
+            self.ember(at, FIRE);
+        }
     }
 
     pub fn follow(&mut self, player: &Player, pose: (Pose, usize), dt: f32) {

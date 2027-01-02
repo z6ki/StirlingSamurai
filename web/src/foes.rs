@@ -1,6 +1,6 @@
 //! Enemies: what each one is like, and how it decides what to do.
 use crate::body::{Body, STEP};
-use crate::level::TILE;
+use crate::level::{FLAME, TILE};
 use crate::world::{Kind, Shot, ShotKind, World};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -14,6 +14,7 @@ pub enum Breed {
     Alpha,
     Captain,
     Shogun,
+    Eater,
 }
 
 struct Nature {
@@ -34,6 +35,7 @@ impl Breed {
             b't' => Self::Thrower,
             b'c' => Self::Crow,
             b's' => Self::Spearman,
+            b'B' if level == FLAME => Self::Eater,
             b'B' if level < 4 => Self::Alpha,
             b'B' if level < 7 => Self::Captain,
             b'B' => Self::Shogun,
@@ -52,12 +54,13 @@ impl Breed {
             Self::Alpha => (100, 135.0, (92.0, 78.0), 2000.0, 84.0, 3000),
             Self::Captain => (72, 105.0, (46.0, 86.0), 2000.0, 128.0, 4500),
             Self::Shogun => (84, 150.0, (40.0, 86.0), 2000.0, 96.0, 6000),
+            Self::Eater => (78, 125.0, (40.0, 86.0), 2000.0, 92.0, 5000),
         };
         Nature { health, speed, size, sight, reach, score }
     }
 
     pub fn is_boss(self) -> bool {
-        matches!(self, Self::Alpha | Self::Captain | Self::Shogun)
+        matches!(self, Self::Alpha | Self::Captain | Self::Shogun | Self::Eater)
     }
 
     pub fn name(self) -> &'static str {
@@ -65,6 +68,7 @@ impl Breed {
             Self::Alpha => "Okami, the Pack Mother",
             Self::Captain => "Goro, the Gatekeeper",
             Self::Shogun => "Kage, the Fallen Shogun",
+            Self::Eater => "Yami, the Lamp Eater",
             _ => "",
         }
     }
@@ -82,6 +86,8 @@ pub enum Attack {
     Leap,
     Volley,
     Howl,
+    /// Bending over a lamp to eat its light.
+    Snuff,
 }
 
 pub struct Timing {
@@ -105,6 +111,7 @@ impl Attack {
             Self::Leap => (0.45, 1.00, 0.85, true),
             Self::Volley => (0.50, 0.36, 0.70, false),
             Self::Howl => (0.90, 0.10, 0.60, false),
+            Self::Snuff => (1.00, 0.15, 0.70, false),
         };
         Timing { windup, active, recover, heavy }
     }
@@ -124,6 +131,9 @@ pub enum Mood {
 
 pub const CORPSE: f32 = 1.6;
 const PARRY_STUN: f32 = 1.5;
+/// How long the Lamp Eater reels when he is hit while eating, and how long he then stays away.
+const CAUGHT_STUN: f32 = 1.7;
+const SATED: f32 = 3.0;
 const MAX_PACK: usize = 2;
 /// Damage a boss takes while stunned before it shakes the stun off.
 const BOSS_PATIENCE: i32 = 6;
@@ -154,6 +164,8 @@ pub struct Foe {
     beaten: i32,
     /// Attacks made in a row without a rest.
     chain: u32,
+    /// Seconds until the Lamp Eater wants another light.
+    sated: f32,
 }
 
 impl Foe {
@@ -180,6 +192,7 @@ impl Foe {
             summoned: false,
             beaten: 0,
             chain: 0,
+            sated: 1.0,
             body,
         }
     }
@@ -243,11 +256,12 @@ impl World {
         foe.t += STEP;
         foe.flash = (foe.flash - STEP).max(0.0);
         foe.rest = (foe.rest - STEP).max(0.0);
+        foe.sated = (foe.sated - STEP).max(0.0);
         let nature = foe.breed.nature();
         let dx = self.player.body.x - foe.body.x;
         let dy = self.player.body.y - foe.body.y;
         let toward = if dx < 0.0 { -1.0 } else { 1.0 };
-        let hurry = self.difficulty.speed() * if foe.enraged { 1.25 } else { 1.0 };
+        let hurry = self.difficulty.speed() * if foe.enraged { 1.25 } else { 1.0 } * self.haste(foe);
 
         match foe.mood {
             Mood::Idle => self.idle(foe, &nature, dx, dy),
@@ -352,6 +366,9 @@ impl World {
         if dx.abs() > 8.0 && !above && !turning {
             foe.facing = toward;
         }
+        if foe.breed == Breed::Eater && self.seek_lamp(foe, nature, dx, hurry) {
+            return;
+        }
         if foe.rest == 0.0 && (foe.body.grounded || foe.breed == Breed::Crow) {
             if let Some(attack) = self.choose(foe, nature, dx, dy) {
                 foe.last_attack = Some(attack);
@@ -387,6 +404,26 @@ impl World {
             }
         }
         foe.body.vx = dir * speed;
+    }
+
+    /// The Lamp Eater cannot leave a light alone, unless the player stands in his way.
+    fn seek_lamp(&mut self, foe: &mut Foe, nature: &Nature, dx: f32, hurry: f32) -> bool {
+        let Some(lamp) = self.bait(foe.body.x).filter(|_| foe.sated == 0.0 && foe.body.grounded) else {
+            return false;
+        };
+        let off = lamp - foe.body.x;
+        if off.abs() < 40.0 {
+            foe.facing = if off < 0.0 { -1.0 } else { 1.0 };
+            foe.enter(Mood::Windup(Attack::Snuff));
+            self.emit(Kind::Howl, foe.body.x, foe.body.y - foe.body.h, foe.facing);
+            return true;
+        }
+        let blocked = dx.abs() < nature.reach && dx.signum() == off.signum();
+        if !blocked {
+            foe.facing = off.signum();
+            foe.body.vx = foe.facing * nature.speed * 1.2 * hurry;
+        }
+        !blocked
     }
 
     fn choose(&mut self, foe: &Foe, nature: &Nature, dx: f32, dy: f32) -> Option<Attack> {
@@ -427,7 +464,7 @@ impl World {
                     None
                 }
             }
-            Breed::Shogun => {
+            Breed::Shogun | Breed::Eater => {
                 let pick = if near {
                     if self.chance(0.7) {
                         Attack::Slash
@@ -478,10 +515,17 @@ impl World {
                 wolf.summoned = true;
                 self.arrivals.push(wolf);
             }
+            Attack::Snuff => {
+                self.snuff(x - 60.0, x + 60.0);
+                foe.sated = SATED;
+                if foe.enraged {
+                    self.waves(foe, &[-1.0, 1.0]);
+                }
+            }
             Attack::Throw | Attack::Volley => {}
         }
         let kind = match attack {
-            Attack::Throw | Attack::Volley | Attack::Howl => return,
+            Attack::Throw | Attack::Volley | Attack::Howl | Attack::Snuff => return,
             Attack::Claw | Attack::Pounce | Attack::Dive => Kind::FoeSwipe,
             _ => Kind::FoeSlash,
         };
@@ -560,7 +604,7 @@ impl World {
                 }
                 done &= foe.volley >= count;
             }
-            Attack::Howl => {}
+            Attack::Howl | Attack::Snuff => {}
         }
         if done && matches!(foe.mood, Mood::Strike(_)) {
             foe.chain = 0;
@@ -613,6 +657,10 @@ impl World {
             self.foes[i] = foe;
             return;
         }
+        if foe.breed == Breed::Eater && !special && !self.in_light(&foe) {
+            self.emit(Kind::Swallowed, x - dir * 14.0, y, dir);
+            return;
+        }
         let stunned = foe.mood == Mood::Stunned && foe.stun >= 1.0;
         let damage = if stunned && !special { damage * 2 } else { damage };
         foe.health = (foe.health - damage).max(0);
@@ -640,6 +688,14 @@ impl World {
                     foe.rest = 0.5;
                     foe.enter(Mood::Chase);
                     self.emit(Kind::Enraged, x, y, 0.0);
+                    if let Some((left, right)) = self.arena.filter(|_| foe.breed == Breed::Eater) {
+                        self.snuff(left, right);
+                    }
+                } else if foe.mood == Mood::Windup(Attack::Snuff) {
+                    foe.stun = CAUGHT_STUN;
+                    foe.sated = CAUGHT_STUN + SATED;
+                    foe.enter(Mood::Stunned);
+                    self.emit(Kind::Caught, x, y, dir);
                 }
             } else if foe.breed == Breed::Ronin && !finisher && foe.mood != Mood::Stunned && self.chance(0.35)
             {
@@ -664,11 +720,21 @@ impl World {
             self.slain += 1;
             self.score += score + self.combo.min(20) * 10;
         }
+        self.flame_from_kill();
         let (x, y) = (foe.body.x, foe.body.middle());
         if foe.breed.is_boss() {
             self.boss_down = true;
             self.boss_awake = false;
-            self.arena = None;
+            if let Some((left, _)) = self.arena.take() {
+                // With him gone, every lamp he ate burns again.
+                for i in 0..self.lamps.len() {
+                    let (x, y, lit) = (self.lamps[i].x, self.lamps[i].y, self.lamps[i].lit);
+                    if x > left && !lit {
+                        self.lamps[i].lit = true;
+                        self.emit(Kind::LampLit, x, y, 0.0);
+                    }
+                }
+            }
             self.shots.retain(|s| !s.hostile);
             for other in self.foes.iter_mut().filter(|f| f.summoned) {
                 other.enter(Mood::Dead);
@@ -686,7 +752,7 @@ impl World {
             self.emit(kind, x, y, dir);
             // Stars drop now and then, more often when the player is out.
             let odds = if self.player.stars < 3 { 0.6 } else { 0.25 };
-            if !foe.summoned && self.chance(odds) {
+            if !foe.summoned && self.player.flame.is_none() && self.chance(odds) {
                 self.drops.push((x - TILE / 2.0, foe.body.y - TILE));
             }
         }
