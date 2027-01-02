@@ -112,8 +112,8 @@ pub fn draw(view: &View, game: &Game, muted: bool) {
         if let Some(boss) = world.boss() {
             let w = (view.size.x * 0.55).min(420.0);
             let x = (view.size.x - w) / 2.0;
-            // On touch screens the buttons take up the bottom of the picture.
-            let y = if view.touch { top + 58.0 } else { view.size.y - 26.0 };
+            // On touch screens the buttons take up the bottom of the picture, and pause the top.
+            let y = if view.touch { top + 84.0 } else { view.size.y - 26.0 };
             let part = |health: f32| (w - 4.0) * (health / boss.max_health as f32).clamp(0.0, 1.0);
             view.centred(boss.breed.name(), view.size.x / 2.0, y - 6.0, 21.0, CREAM);
             view.panel(x, y, w, 11.0, INK, fade(GOLD, 0.8));
